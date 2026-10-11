@@ -106,15 +106,31 @@ Practice rounds are intentionally in-memory and expire when the backend restarts
 
 `PORT` and `HOST` configure the backend (defaults `4000`, `127.0.0.1`). `API_TARGET` configures Vite's backend proxy. Set these in the shell; the backend does not load `.env` files automatically. Never put secrets in frontend configuration.
 
-## Containers
+## Containers and Cloudflare Tunnel
+
+To run the application locally in Docker and expose it publicly using Cloudflare Tunnel:
+
+1. Copy `.env.example` to `.env`:
+   ```sh
+   cp .env.example .env
+   ```
+2. Configure `PORT` (defaults to `8084`) and your `CLOUDFLARE_TUNNEL_TOKEN` from the Cloudflare Zero Trust Dashboard (_Networks > Tunnels > Add/Select Tunnel > Docker_). In the Public Hostname tab of your tunnel, route traffic to `http://frontend:80`.
+3. Start the containers:
+   ```sh
+   docker compose up --build -d
+   ```
+   Or use the deployment script:
+   ```sh
+   ./infrastructure/deploy.sh
+   ```
+
+The frontend is served locally on `http://127.0.0.1:8084` (or your configured `PORT`) and exposed publicly through your Cloudflare Tunnel. Stop the stack with:
 
 ```sh
-docker compose -f infrastructure/compose.yaml up --build -d
+docker compose down
 ```
 
-Open **http://127.0.0.1:8080**. The backend is reachable only through the frontend proxy. Stop with `docker compose -f infrastructure/compose.yaml down`.
-
-PostgreSQL is optional and excluded from the default stack. Production hosting, TLS, secrets, backups, and deployments are not provisioned yet.
+PostgreSQL is optional and excluded from the default stack.
 
 ## Shared multiplayer storage
 

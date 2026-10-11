@@ -1,0 +1,4 @@
+# Docker Compose entrypoint for Tractor
+# Includes the infrastructure service definitions
+include:
+  - infrastructure/compose.yaml

@@ -25,11 +25,23 @@ services:
     build:
       context: ..
       dockerfile: infrastructure/frontend.Dockerfile
-    ports: ['127.0.0.1:8080:80']
+    ports: ['${PORT:-8084}:80']
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+  # Cloudflare Tunnel container (cloudflared)
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: tractor-game-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-${TUNNEL_TOKEN:-}}
+    depends_on:
+      - frontend
+
   # Optional shared room persistence. Set DATABASE_URL to connect the backend.
   postgres:
     image: postgres:18-alpine
