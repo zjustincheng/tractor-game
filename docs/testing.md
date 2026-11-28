@@ -37,15 +37,19 @@ Point-margin regressions cover attacker/defender credit both before and after ro
 | Private API projection   | Only the viewer's hand, supported settings, no additional command fields, no-store responses, malformed/oversized request rejection.                                                                                               |
 | Browser journey          | Every player count, keyboard card selection, no-suit preview, deck-scaled score exploration, failed-request recovery, mobile layout without horizontal overflow, and a server-judged rule drill.                                   |
 
-Run `npm run check` and `npm run test:e2e`. Browser tests require Chromium or an explicitly selected Chrome installation. Run `TEST_DATABASE_URL=... npm run test:postgres` for real PostgreSQL integration tests; normal `npm test` skips that suite without a database URL.
+Run `make check` (`npm run check`) and `make test-e2e` (`npm run test:e2e`). Browser tests require Chromium or an explicitly selected Chrome installation. Run `TEST_DATABASE_URL=... make test-postgres` for real PostgreSQL integration tests; normal `npm test` skips that suite without a database URL. `make help` lists targeted checks and operation tasks.
 
-## Latest persistence milestone verification
+## Current tooling verification
+
+`make check` passed with 355 rules/API tests, 12 isolated Git hook integration cases, formatting, tracked-file secret scanning, lint, TypeScript checks, and both production builds. The two PostgreSQL cases were skipped in this command because `TEST_DATABASE_URL` was not set. The request-ID correction was separately verified with both PostgreSQL cases passing and [CI run 46097533435](https://github.com/zjustincheng/tractor-game/actions/runs/46097533435) completing its PostgreSQL, browser, Compose, and container-build stages. That CI run predates the hook and Makefile changes; it does not establish remote CI results for those changes.
+
+## Historical persistence milestone verification
 
 - `npm run check`: 178 rules/API tests, formatting, lint, typecheck, and both production builds. The two PostgreSQL tests run separately.
 - Real PostgreSQL 18 integration: two application instances with independent connection pools, concurrent schema startup, over-subscribed joins, simultaneous ready commands, competing game revisions, restart recovery, token/private-hand/kitty isolation, invite-code collisions, expiry, thrown mutations, and snapshot rollback when event insertion fails.
 - Full browser suite with PostgreSQL-backed rooms: 16 desktop/mobile journeys passed. The new four-player journey creates and joins through separate browser sessions, uses UI controls for readiness, kitty exchange and the first trick, drives remaining single-card plays through each player's authorized API, reloads a player during play and the host after settlement, and checks the next round's rotated dealer controls. This is one round plus the next deal, not a complete multiplayer match through A.
 - Backend production container build and PostgreSQL startup/room-save smoke check.
-- CI now provisions PostgreSQL and runs the database suite; remote CI execution has not been observed in this session.
+- CI provisions PostgreSQL and runs the database suite; remote CI was not observed at this historical milestone. The later observed result is recorded above.
 
 ## PostgreSQL command retry regression
 
@@ -59,6 +63,10 @@ Verification: reproduced the CI failure against PostgreSQL 18, then passed both 
 
 Lua/Luau formatting is enforced on staged files rather than retroactively reformatting the existing Roblox tree. These checks do not cover Roblox API types, semantic Lua naming, or dedicated SQL/Dockerfile/nginx linting. Secret detectors and Conventional Commit validation are explicit rules, not substitutes for reviewing confidential content, architecture, or descriptive names.
 
+## Make task verification
+
+Make tasks wrap the existing npm commands and root Compose entrypoint. Verification covers help/default-target output, recipe dry runs, Compose configuration and build-context resolution, service status, the running HTTP health endpoint, and backups of synthetic temporary data, including archive validation and failed-export cleanup. Deployment, stop/restart/down, PostgreSQL startup, and interactive shells are checked through dry runs or stub commands rather than changing running services. File archive checks do not demonstrate PostgreSQL recovery or consistent backups during active game mutations.
+
 ## Earlier foundation validation results
 
 - 177 rules/API tests passed, including four complete matches, private room creation/join/ready flow, private ready-room game projection, room restart recovery, revisioned room events, cross-room isolation, known-void lead avoidance, validated attacker gambles, suit/rank freshness leads, supported declaration tie-breaking, tactical follows, failed-gamble feedback, snapshot restart recovery, failed writes, corrupt files, and expiry.
@@ -71,7 +79,7 @@ Lua/Luau formatting is enforced on staged files rather than retroactively reform
 
 Solo matches run the existing follow/gamble engine across successive tricks and rounds. Ready private rooms create and accept server-validated gameplay commands, and the home page provides a polling lobby plus private hand controls covered by a browser room journey. Completed room tricks advance authoritatively, and final hands use the shared settlement engine for defender scoring and level results. Room snapshots can be restored after a clean backend restart; the container persists them on a shared match-data volume. Room clients receive a server-issued deal start timestamp and rotation duration for synchronized progress display. The solo tracker now includes deterministic category odds alongside exact public counts and known voids. PostgreSQL room coordination is now tested across independent application instances. Solo snapshot sharing remains unsupported. Saved solo snapshots restore across server restarts; tests exercise graceful application restarts and failed writes, not physical power loss. Full-match simulations use legal bot suggestions for the human seat; they do not exhaust every possible human gamble or rule combination. Remaining rule decisions in the decision log still need concrete examples.
 
-Container configuration can be checked with `docker compose -f infrastructure/compose.yaml config --quiet`; CI also builds both production images with `docker compose -f infrastructure/compose.yaml build --pull=false`. A running Docker daemon is required for these checks. Hosted deployment, crash/power-loss testing, operational backup/restore, complete deterministic event replay, and shared solo-session routing remain outside the verified scope.
+Container configuration can be checked with `make compose-config`; `make docker-build` builds both production images without replacing containers. CI currently runs the equivalent configuration/build checks directly against `infrastructure/compose.yaml`. A running Docker daemon is required for image builds. The single-instance deployment was smoke-checked locally and through the public Cloudflare hostname, with the homepage serving the built frontend bundle and `/api/health` returning success in file mode. This does not verify crash/power-loss recovery, production availability, operational restore, complete deterministic event replay, or shared solo-session routing.
 
 ## Slower solo dealing
 

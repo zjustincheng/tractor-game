@@ -41,14 +41,14 @@ You are seat 1 on team A; all remaining seats are bots. Choose **Bot difficulty*
 
 The server saves accepted commands before responding. By default, solo snapshots live in `data/matches` relative to the backend's working directory (`backend/data/matches` with `npm run dev`), while multiplayer rooms use the sibling `data/matches/rooms` directory. Set `BOT_MATCH_DIR` to an absolute path to choose another location, or `:memory:` for disposable sessions. Save files contain all private hands and must remain server-side. They are excluded from Git and container builds. A single backend instance must own each solo save directory. Multiplayer rooms can instead use shared PostgreSQL storage, as described below.
 
-Docker Compose uses the `bot-matches` volume, which survives container replacement. Back up the save directory or volume to retain matches elsewhere; deleting the volume deletes its saves. The file store supports one backend process per directory. Invalid saves cause a clear startup failure rather than being silently overwritten. This is snapshot recovery, not a complete event replay system.
+Docker Compose mounts the `match-data` volume at `/app/data` (named `tractor-game_match-data` with the default project name), which survives container replacement. Without `DATABASE_URL`, solo matches and multiplayer rooms use JSON files in this volume; SQLite is not used. Back up the save directory or volume to retain matches elsewhere; deleting the volume deletes its saves. The file store supports one backend process per directory. Invalid saves cause a clear startup failure rather than being silently overwritten. This is snapshot recovery, not a complete event replay system.
 
 Trump cards are marked in your hand. Selection feedback explains follow obligations and whether a legal selection can compete for the trick; it does not predict unseen cards. The table shows captured points, penalty adjustments, current trick points, and the current winner. Failed-gamble explanations remain visible after the bots finish responding.
 
 | Command              | Purpose                                                                       |
 | -------------------- | ----------------------------------------------------------------------------- |
 | `npm run dev`        | Start frontend and backend with file watching.                                |
-| `npm run check`      | Format check, lint, typecheck, unit/API tests, and production builds.         |
+| `npm run check`      | Formatting, secrets, lint, types, hook/unit/API tests, and production builds. |
 | `npm test`           | Run rules and API tests with Vitest.                                          |
 | `npm run test:watch` | Watch unit/API tests during development.                                      |
 | `npm run test:e2e`   | Run desktop/mobile browser tests; starts its own servers on ports 3000/4000.  |
@@ -59,6 +59,37 @@ Trump cards are marked in your hand. Selection feedback explains follow obligati
 Install the browser once with `npx playwright install chromium`. Alternatively, use `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e` with locally installed Chrome. Stop development servers before browser tests so their ports are available.
 
 To test alongside running dev servers: `E2E_WEB_PORT=3100 E2E_API_PORT=4100 PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`.
+
+### Common tasks with Make
+
+Run `make` or `make help` from the repository root to list tasks. The Makefile wraps the existing npm scripts and root Docker Compose entrypoint; GNU Make is the only extra task-runner dependency.
+
+```sh
+make install                         # npm ci, including Git hook installation
+make dev                             # API and Vite
+make check                           # all repository checks, unit/API tests, and builds
+make test ARGS='backend/src/room-routes.test.ts'
+make browser-install                 # Chromium plus system dependencies
+E2E_WEB_PORT=3100 E2E_API_PORT=4100 make test-e2e
+make deploy                          # build, replace containers, wait for startup
+make status
+make logs SERVICE=backend
+make health                          # HTTP health through the frontend
+```
+
+`make up` starts already built images; `make docker-build` builds without replacing running containers. `make stop`, `make restart`, and `make down` control the stack; `down` retains its data volumes. `SERVICE` selects a service for logs, stop, or restart. Override `WAIT_TIMEOUT=180` for slow startup, `HEALTH_URL=http://127.0.0.1:8085/api/health` for another port, or `COMPOSE='docker --context staging compose -f docker-compose.yml'` for another Docker context. The deployment target deploys the current checkout without fetching or pulling Git changes. Compose reads the existing `.env`; validation uses `config --quiet` to avoid printing resolved credentials.
+
+`make db-up` starts only the optional PostgreSQL service. Set `DATABASE_URL` separately to select it for multiplayer rooms; database startup alone does not switch the backend's persistence mode. `make db-shell` opens psql, and `make db-stop` stops the database while retaining its volume. Run `TEST_DATABASE_URL=... make test-postgres` against a test database; the suite creates temporary schemas.
+
+Backup tasks require an explicit destination outside the repository:
+
+```sh
+make backup BACKUP_SOURCE=backend/data/matches BACKUP_FILE=/secure/backups/local.tar.gz
+make docker-backup BACKUP_FILE=/secure/backups/container.tar.gz
+make backup-check BACKUP_FILE=/secure/backups/container.tar.gz
+```
+
+`backup` defaults to `backend/data/matches`, matching `npm run dev`. `docker-backup` archives `/app/data` from the running backend and publishes the archive only after it passes a tar readability check. Both contain private game state; keep the output protected. These are file archives, not PostgreSQL dumps or transaction-consistent backups during concurrent writes. Quiesce game mutations for a consistent file snapshot. `backup-check` verifies archive readability, not application-level recovery. Roblox tasks are `roblox-test` (Lua), `roblox-build` (the Node.js XML builder), and `roblox-serve` (Rojo).
 
 ### Git hooks
 
@@ -107,7 +138,7 @@ Colocate rules/API tests as `*.test.ts`; browser tests use `*.spec.ts`. Use stri
 - `POST /api/rooms/:code/game/commands`: `{ "action": "play", "token": "...", "cardIds": ["..."], "revision": 1 }`; validates declaration, timer, kitty, and trick commands per player. The home page includes the create/join lobby and private hand controls.
 - `GET /api/config`: supported table sizes, thresholds, and implemented capabilities.
 
-For the supported single-instance deployment, run `./infrastructure/deploy.sh`. It validates Compose, rebuilds both images, starts the stack, and prints service health. The script requires Docker Compose and a persistent Docker volume for `BOT_MATCH_DIR`.
+For the supported single-instance deployment, run `make deploy` or `./infrastructure/deploy.sh`. Both use the root `docker-compose.yml`, validate Compose, rebuild both images, start the stack, wait for startup, and print service status. The startup timeout defaults to 120 seconds; use `make deploy WAIT_TIMEOUT=180` or `WAIT_TIMEOUT=180 ./infrastructure/deploy.sh` to override it. The standalone script needs Docker Compose; Make is required only for the Makefile tasks. The persistent `match-data` volume stores `BOT_MATCH_DIR`.
 The backend places an owner lock in the room save directory and refuses a second process on the same volume; use one owner per file save directory. PostgreSQL room mode does not acquire the room file lock; solo save directories must still remain separate per backend instance.
 
 - `POST /api/practice-preview`: `{ "playerCount": 4, "level": "2", "trumpSuit": "spades" }`. Use `null` for no-suit trump. Returns seat 0's hand, public seat counts, and kitty count; never other hands or buried cards. Preview IDs are informational, not resumable sessions.
@@ -176,11 +207,11 @@ Multiple backend instances can share **multiplayer rooms** through this database
 For file-backed solo matches and single-instance rooms, create a compressed backup before upgrades or maintenance:
 
 ```sh
-npm run backup:data -- data/matches /secure/backups/tractor-20260916.tar.gz
+npm run backup:data -- backend/data/matches /secure/backups/tractor-20260916.tar.gz
 npm run validate:backup -- /secure/backups/tractor-20260916.tar.gz
 ```
 
-The backup script archives the selected directory without deleting or modifying its source. Keep backups in a protected location because snapshots contain private hands and session tokens. PostgreSQL deployments should use database-native backups and point-in-time recovery; the script does not dump PostgreSQL.
+The example source is the default for `npm run dev`; use your configured `BOT_MATCH_DIR` if different. For the container's `/app/data`, use `make docker-backup BACKUP_FILE=/secure/backups/tractor-container.tar.gz`. The backup script archives the selected directory without deleting or modifying its source. Keep backups in a protected location because snapshots contain private hands and session tokens. PostgreSQL deployments should use database-native backups and point-in-time recovery; these file backup tasks do not dump PostgreSQL. Quiesce mutations for consistent file snapshots; archive readability alone does not verify restore behavior.
 
 Run the real database tests against a local test database:
 

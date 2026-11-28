@@ -36,6 +36,8 @@ The rules package accepts shuffle choices as an injected function and has no cal
 
 Local development uses Vite's API proxy. Container mode uses nginx with a private backend service. Private rooms use authenticated HTTP polling. PostgreSQL is optional; previews and solo play do not require it.
 
+The root `docker-compose.yml` includes `infrastructure/compose.yaml`. Both `make deploy` and `infrastructure/deploy.sh` use this root entrypoint so build contexts resolve to the repository root; they validate configuration, build images, and wait for startup. The `match-data` volume mounts at `/app/data` and stores JSON snapshots by default. There is no SQLite storage layer. Enabling the `persistence` profile starts PostgreSQL, while setting `DATABASE_URL` selects it for multiplayer rooms; solo snapshots continue using files. Cloudflare Tunnel routes public traffic to the frontend service.
+
 ### Transactional room storage
 
 `RoomRepository` provides asynchronous reads, atomic creation, and a synchronous mutation callback inside `transact`. Callbacks receive a private draft and explicitly mark accepted state for saving. They must not perform external side effects or asynchronous work. File mode syncs and renames the snapshot before publishing its draft in memory, and retains the single-owner directory lock.

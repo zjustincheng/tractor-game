@@ -8,7 +8,9 @@ Keep network, database, clock, and random-number access outside the pure rules p
 
 ## Commands
 
-Use Node.js 24 and `npm ci`. Run `npm run dev` for local development, `npm run check` for formatting, lint, typecheck, unit/API tests, and builds, and `npm run test:e2e` for browser tests. Install Chromium with `npx playwright install chromium`, or use `PLAYWRIGHT_CHANNEL=chrome` for local Chrome. Override `E2E_WEB_PORT` and `E2E_API_PORT` when development servers occupy default ports.
+Use Node.js 24 and `npm ci`, which installs the versioned Git hooks. Run `npm run dev` for local development, `npm run check` for formatting, secret scanning, lint, typecheck, hook integration tests, unit/API tests, and builds, and `npm run test:e2e` for browser tests. Install Chromium with `npx playwright install chromium`, or use `PLAYWRIGHT_CHANNEL=chrome` for local Chrome. Override `E2E_WEB_PORT` and `E2E_API_PORT` when development servers occupy default ports.
+
+`make help` lists development, test, deployment, and operation tasks. `make check` wraps `npm run check`; `make deploy` validates the root Compose entrypoint, rebuilds, and waits for startup. It deploys the current checkout without fetching Git changes. Stop/down tasks retain data volumes. Backup tasks require an explicit `BACKUP_FILE` outside the repository; file backups do not dump PostgreSQL or guarantee a consistent snapshot during concurrent writes.
 
 `TEST_DATABASE_URL=... npm run test:postgres` verifies PostgreSQL storage using isolated temporary schemas in a test database. PostgreSQL is optional for normal local play. See `README.md` for exact setup and configuration.
 
@@ -20,7 +22,7 @@ Favor deterministic rule and state-transition tests. Persistence changes must co
 
 ## Commits and pull requests
 
-Use concise imperative subjects and focused commits. Explain the problem and resulting behavior, list verification, and link issues when relevant. Include screenshots for visible changes and state setup changes or known limitations.
+Use Conventional Commits with concise imperative descriptions and focused commits, such as `feat: add room validation` or `fix(rooms): reject stale commands`. The `commit-msg` hook uses commitlint's conventional preset and a 72-character header limit; see `commitlint.config.js`. The pre-commit hook checks staged content for credentials, sensitive paths, formatting, lint, naming, types, and supported language conventions. Explain the problem and resulting behavior, list verification, and link issues when relevant. Include screenshots for visible changes and state setup changes or known limitations.
 
 ## Security and configuration
 
