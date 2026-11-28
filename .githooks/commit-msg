@@ -1,3 +1,4 @@
 #!/bin/sh
 set -eu
-node "$(git rev-parse --show-toplevel)/scripts/check-commit-message.mjs" "$1"
+cd "$(git rev-parse --show-toplevel)"
+npm run check:commit-message -- --edit "$1"

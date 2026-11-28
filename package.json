@@ -37,9 +37,12 @@
     "prepare": "node scripts/install-hooks.mjs",
     "check:staged": "lint-staged --hide-all --fail-on-changes",
     "test:hooks": "node --test scripts/git-hooks.test.mjs",
-    "check:secrets": "node scripts/check-secrets.mjs"
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "check:commit-message": "commitlint"
   },
   "devDependencies": {
+    "@commitlint/cli": "21.2.4",
+    "@commitlint/config-conventional": "21.2.4",
     "@eslint/js": "10.0.1",
     "@johnnymorganz/stylua-bin": "2.6.0",
     "@playwright/test": "1.63.0",

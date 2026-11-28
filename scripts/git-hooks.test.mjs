@@ -32,13 +32,13 @@ function fixture(t) {
     '.prettierrc.json',
     '.secretlintrc.json',
     '.stylua.toml',
+    'commitlint.config.js',
     'eslint.config.js',
     'lint-staged.config.js',
     'tsconfig.json',
     'scripts/install-hooks.mjs',
     'scripts/check-sensitive-paths.mjs',
     'scripts/check-shell.mjs',
-    'scripts/check-commit-message.mjs',
   ]) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
     cpSync(join(root, file), join(cwd, file), { recursive: true });
@@ -84,7 +84,7 @@ function fixture(t) {
     'commit',
     '--quiet',
     '-m',
-    'Create hook fixture',
+    'test: create hook fixture',
   );
   assert.equal(initial.status, 0, initial.output);
   assert.equal(run(process.execPath, ['scripts/install-hooks.mjs']).status, 0);
@@ -103,7 +103,7 @@ test('accepts staged code while preserving unstaged and untracked changes', (t) 
   put('backend/src/probe.ts', unstaged, false);
   put('backend/src/untracked.ts', 'this is not TypeScript', false);
   put('notes with spaces.md', '# Notes\n');
-  const result = git('commit', '-m', 'Update hook fixture');
+  const result = git('commit', '-m', 'test: update hook fixture');
   assert.equal(result.status, 0, result.output);
   assert.equal(git('show', 'HEAD:backend/src/probe.ts').stdout, staged);
   assert.equal(
@@ -122,7 +122,7 @@ test('rejects staged naming violations even when the worktree fixes them', (t) =
   const unstaged = 'export const goodName = 2;\n';
   put('backend/src/probe.ts', staged);
   put('backend/src/probe.ts', unstaged, false);
-  const result = git('commit', '-m', 'Update hook fixture');
+  const result = git('commit', '-m', 'test: update hook fixture');
   assert.notEqual(result.status, 0);
   assert.match(result.output, /naming-convention/);
   assert.equal(git('show', ':backend/src/probe.ts').stdout, staged);
@@ -145,7 +145,7 @@ for (const [name, contents, output] of [
   test(`rejects ${name}`, (t) => {
     const { git, put } = fixture(t);
     put('backend/src/probe.ts', contents);
-    const result = git('commit', '-m', 'Update hook fixture');
+    const result = git('commit', '-m', 'test: update hook fixture');
     assert.notEqual(result.status, 0);
     assert.match(result.output, output);
   });
@@ -159,7 +159,7 @@ test('rejects credentials in an otherwise unrecognized text file and masks the v
     '@production.invalid:5432/tractor',
   ].join('');
   put('credentials.txt', credential + '\n');
-  const result = git('commit', '-m', 'Add credential fixture');
+  const result = git('commit', '-m', 'test: add credential fixture');
   assert.notEqual(result.status, 0);
   assert.match(result.output, /PostgreSQLConnection/);
   assert.ok(!result.output.includes(credential));
@@ -169,7 +169,7 @@ test('rejects force-added environment files, private keys, and saved hands', (t)
   const { git, put } = fixture(t);
   for (const file of ['.env', 'private.pem', 'backend/data/matches/hand.json'])
     put(file, '{}\n');
-  const result = git('commit', '-m', 'Add forbidden files');
+  const result = git('commit', '-m', 'test: add forbidden files');
   assert.notEqual(result.status, 0);
   assert.match(result.output, /Do not commit credentials/);
 });
@@ -179,7 +179,7 @@ test('allows only the documented development database URLs', (t) => {
   for (const file of ['.env.example', 'README.md'])
     cpSync(join(root, file), join(cwd, file));
   git('add', '.env.example', 'README.md');
-  const result = git('commit', '-m', 'Document local database');
+  const result = git('commit', '-m', 'docs: document local database');
   assert.equal(result.status, 0, result.output);
   put(
     'database.txt',
@@ -189,7 +189,7 @@ test('allows only the documented development database URLs', (t) => {
       'production.invalid:5432/tractor\n',
     ].join(''),
   );
-  assert.notEqual(git('commit', '-m', 'Add database fixture').status, 0);
+  assert.notEqual(git('commit', '-m', 'test: add database fixture').status, 0);
 });
 
 test('checks Lua, Luau, and shell syntax and formatting', (t) => {
@@ -197,20 +197,20 @@ test('checks Lua, Luau, and shell syntax and formatting', (t) => {
   put('roblox/probe.lua', 'local value = 1\nreturn value\n');
   put('roblox/probe.luau', 'local value: number = 1\nreturn value\n');
   put('scripts/probe.sh', '#!/bin/sh\nset -eu\n');
-  const accepted = git('commit', '-m', 'Add language fixtures');
+  const accepted = git('commit', '-m', 'test: add language fixtures');
   assert.equal(accepted.status, 0, accepted.output);
   put('roblox/probe.luau', 'local value=1\nreturn value\n');
-  const rejected = git('commit', '-m', 'Update language fixture');
+  const rejected = git('commit', '-m', 'test: update language fixture');
   assert.notEqual(rejected.status, 0);
   assert.match(rejected.output, /stylua/);
   git('restore', '--staged', '--worktree', 'roblox/probe.luau');
   put('roblox/probe.lua', 'local =\n');
-  const invalidLua = git('commit', '-m', 'Update Lua syntax');
+  const invalidLua = git('commit', '-m', 'test: update lua syntax');
   assert.notEqual(invalidLua.status, 0);
   assert.match(invalidLua.output, /stylua/);
   git('restore', '--staged', '--worktree', 'roblox/probe.lua');
   put('scripts/probe.sh', '#!/bin/sh\nif then\n');
-  const invalidShell = git('commit', '-m', 'Update shell syntax');
+  const invalidShell = git('commit', '-m', 'test: update shell syntax');
   assert.notEqual(invalidShell.status, 0);
   assert.match(invalidShell.output, /[Ss]yntax error/);
 });
@@ -219,18 +219,26 @@ test('validates commit messages independently of staged code', (t) => {
   const { git, put } = fixture(t);
   put('notes.md', '# Notes\n');
   for (const message of [
-    'fix stuff',
-    'Updated room validation',
-    'Fix',
-    'Fix room validation.',
-    'Fix ' + 'x'.repeat(70),
+    'Fix room validation',
+    'fix room validation',
+    'unknown: update room validation',
+    'fix: ',
+    'fix: update room validation.',
+    'fix: ' + 'x'.repeat(70),
   ]) {
     const result = git('commit', '-m', message);
     assert.notEqual(result.status, 0);
-    assert.match(result.output, /Invalid commit message/);
+    assert.match(result.output, /found \d+ problems?/);
   }
-  const result = git('commit', '-m', 'Fix room validation');
-  assert.equal(result.status, 0, result.output);
+  for (const message of [
+    'fix(rooms): reject stale commands',
+    'feat: add room validation',
+    'docs: describe room commands',
+    'feat(api)!: rename room command\n\nBREAKING CHANGE: use the new command name',
+  ]) {
+    const result = git('commit', '--allow-empty', '-m', message);
+    assert.equal(result.status, 0, result.output);
+  }
 });
 
 test('installation succeeds without Git metadata, as in Docker builds', (t) => {
