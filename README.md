@@ -60,6 +60,24 @@ Install the browser once with `npx playwright install chromium`. Alternatively, 
 
 To test alongside running dev servers: `E2E_WEB_PORT=3100 E2E_API_PORT=4100 PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`.
 
+### Git hooks
+
+`npm ci` installs the versioned hooks in `.githooks` by setting this checkout's `core.hooksPath`. Run `npm run prepare` to reinstall them in an existing checkout. Node.js 24 and npm are required when committing; the tools are pinned in the lockfile and need no separate global installation. Installation is skipped in production installs and source archives without Git metadata, including Docker build contexts.
+
+The pre-commit hook checks whitespace and runs `npm run check:staged` against the staged versions of added, copied, modified, and renamed files. Unstaged edits and untracked files are temporarily hidden and restored by lint-staged. Checks do not automatically reformat or stage fixes.
+
+| Check                               | Enforcement                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sensitive information               | Secretlint's recommended credential detectors, with masked diagnostics. A path guard rejects environment files other than `.env.example`, private keys, credential files, database files, saved-game directories, dependencies, and generated output, even when force-added. |
+| Lint and code quality               | ESLint recommended rules plus strict equality, no `var`, and SonarJS checks for identical expressions, overwritten collection elements, extra function arguments, and use of empty return values.                                                                            |
+| JavaScript/TypeScript naming        | camelCase variables and parameters, PascalCase types and React functions, and UPPER_CASE constants. Destructured external names are preserved; property names are not constrained because APIs and configuration formats have their own conventions.                         |
+| Formatting and language conventions | Prettier for supported source/configuration/doc files, a project-wide strict TypeScript check when TypeScript files are staged, StyLua formatting and syntax checks for staged Lua 5.4 and Luau files, and `sh -n` for staged shell scripts.                                 |
+| Commit messages                     | The `commit-msg` hook requires a capitalized imperative verb, a description, a subject of at most 72 characters, and no final period. Use `Add room validation` or `Fix stale room commands`. Merge, revert, fixup, and squash subjects follow the same subject rules.       |
+
+Use `npm run format` for Prettier fixes and `npx stylua --syntax Luau path/to/file.luau` (or `--syntax Lua54` for `.lua`) for Lua fixes. Existing Lua/Luau files adopt formatting when touched; this setup does not reformat the Roblox tree. `AGENTS.md` keeps its existing Prettier exclusion. The imperative verb list lives in `scripts/check-commit-message.mjs` and can be extended when needed.
+
+Only the exact checked-in local/CI PostgreSQL example URLs are allowed by Secretlint; other credential URLs remain errors. Pattern detection cannot identify every possible secret, and automated rules cannot judge whether a name is descriptive or replace code review. Lua/Luau checks cover syntax and formatting, not Roblox API types or semantic naming. SQL, Dockerfiles, and nginx configuration have no dedicated pre-commit semantic analyzer. Full tests, browser journeys, and container builds remain in CI. `npm run check` also scans tracked files for secrets and runs isolated hook integration tests; it does not scan historical commits or your untracked `.env`.
+
 ## Repository layout
 
 - `packages/rules/src/`: physical cards, effective hierarchy, homogeneous structures, dealing, declarations, round lifecycle, scoring, and dealer rotation. No networking, system clock, or hidden randomness.

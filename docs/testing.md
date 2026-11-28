@@ -53,6 +53,12 @@ The PostgreSQL integration suite uses distinct request IDs for concurrent comman
 
 Verification: reproduced the CI failure against PostgreSQL 18, then passed both PostgreSQL integration tests with the corrected command identities. This coverage exercises API transactions across separate connection pools; it does not simulate a network failure after commit.
 
+## Git hook coverage
+
+`npm run test:hooks` creates disposable Git repositories with the real pre-commit and commit-msg hooks installed. Its 12 integration cases cover staged-versus-unstaged content, restoration of partially staged and untracked files, paths containing spaces, rejected lint/naming/code-quality/type/format violations, masked credential diagnostics, force-added sensitive paths, narrowly allowed database examples, Lua/Luau syntax and formatting, shell syntax, commit subjects, and installation without Git metadata. It neither stages nor commits files in the working repository. `npm run check` includes these tests and a tracked-file secret scan; historical commits are outside that scan.
+
+Lua/Luau formatting is enforced on staged files rather than retroactively reformatting the existing Roblox tree. These checks do not cover Roblox API types, semantic Lua naming, or dedicated SQL/Dockerfile/nginx linting. Secret detectors and imperative-verb validation are explicit rules, not substitutes for reviewing confidential content, architecture, or descriptive names.
+
 ## Earlier foundation validation results
 
 - 177 rules/API tests passed, including four complete matches, private room creation/join/ready flow, private ready-room game projection, room restart recovery, revisioned room events, cross-room isolation, known-void lead avoidance, validated attacker gambles, suit/rank freshness leads, supported declaration tie-breaking, tactical follows, failed-gamble feedback, snapshot restart recovery, failed writes, corrupt files, and expiry.

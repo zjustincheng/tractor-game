@@ -5,6 +5,7 @@ COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
 COPY packages/rules/package.json packages/rules/package.json
 COPY packages/protocol/package.json packages/protocol/package.json
+COPY scripts/install-hooks.mjs scripts/install-hooks.mjs
 RUN npm ci
 COPY frontend frontend
 COPY packages packages
