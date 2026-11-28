@@ -2,6 +2,10 @@
 
 Tractor deploys with Helmfile to context `default`, namespace/release `tractor-game`. The cluster is on the LAN at `192.168.2.56`, rather than on the Docker build machine. Its bootstrap, shared PostgreSQL, registry, external-dns, and Cloudflare Tunnel are managed by [local-k8s-setup](../../../local-k8s-setup/README.md).
 
+Migration completed on 2026-11-28 UTC (2026-11-27 Chicago time), using backend/frontend image tag `6144347f686d` from branch `feature/kubernetes-helm-migration`. The public endpoint reports PostgreSQL persistence, both containers are ready, and the two original solo snapshots were verified byte-for-byte after restore and application startup. A private archive remains at `data/k8s-migration-20261128T032850Z/compose-data.tar.gz` on the build machine, alongside desktop/mobile smoke screenshots. This ignored directory contains private game data and must not be committed or published.
+
+The old Compose containers and local tunnel credentials were removed. Cloudflare tunnel `game-tractor` (`cf9a6ac1-7135-4bba-a76e-6b848c782ca1`) was deleted after cutover; the original Docker volume `tractor-game_match-data` was retained. The CNAME and external-dns ownership TXT now point to/identify the cluster deployment. Existing `main`, `v1.0.0`, and `docker-compose-final` references remain unchanged by this feature branch.
+
 ## Application and storage
 
 `charts/tractor-game` deploys one pod containing the existing backend and nginx frontend images. nginx proxies `/api/` to `127.0.0.1:4000` within the pod. Traefik routes `tractor.culater.cc` to its ClusterIP service. The ingress annotation targets the shared `k3s-local` tunnel, `4c05ccd5-59ed-4bb7-9460-599af41922f2.cfargotunnel.com`; the application does not install cloudflared or PostgreSQL.
@@ -48,6 +52,8 @@ Helmfile pins context `default`, waits for startup, and uses atomic upgrades. Ba
 5. After public checks pass, stop/remove only the old Tractor Compose containers and delete the `game-tractor` tunnel. Remove stale Tractor tunnel credentials from the local `.env`. Retain the old Docker save volume and private migration backup until recovery is verified. Do not delete other Cloudflare tunnels, shared cluster services, or unrelated DNS records.
 
 The migration starts from two solo snapshots and no JSON room snapshots. Consequently no live room-token import is required for this cutover. Future migrations with existing file-backed rooms need an explicit room import before switching to PostgreSQL; the backend does not silently abandon/import them.
+
+For a tar archive created with `tar -C /source .`, extract with `tar -xzf - --strip-components=1 -C /app/data` in the helper pod. Stripping the leading `./` skips restoration of the Kubernetes-owned PVC mount-root metadata while restoring its contents. Otherwise a non-root helper can copy files but fail when attempting to change that root directory's permissions/timestamps. If transfer or verification fails before DNS cutover, restart the old backend and keep traffic on the old origin while resolving the issue.
 
 ## Backups and rollback
 
