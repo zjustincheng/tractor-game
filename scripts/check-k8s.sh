@@ -11,6 +11,9 @@ trap 'exit 1' HUP INT TERM
 helm lint "$chart"
 helm template tractor-game "$chart" --namespace tractor-game --set database.driver=postgres >/dev/null
 helm template tractor-game "$chart" --namespace tractor-game --set database.driver=sqlite --set ingress.enabled=false >/dev/null
+helm template tractor-game "$chart" --namespace tractor-game --set backup.enabled=true \
+  --set backup.target=backup@localhost:/backups/tractor-game/solo \
+  --set backup.sshPrivateKey=placeholder --set backup.sshKnownHosts=placeholder >/dev/null
 
 if helm template tractor-game "$chart" --set replicaCount=2 > /dev/null 2>"$error_log"; then
   echo 'Chart incorrectly permits multiple owners of solo snapshots.' >&2

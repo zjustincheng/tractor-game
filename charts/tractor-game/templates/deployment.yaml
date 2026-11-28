@@ -51,6 +51,12 @@ spec:
               value: "4000"
             - name: BOT_MATCH_DIR
               value: /app/data/matches
+            {{- if .Values.backup.enabled }}
+            - name: SOLO_BACKUP_SOCKET
+              value: /tmp/tractor-backup.sock
+            - name: SOLO_BACKUP_DIR
+              value: /app/data/backup-captures
+            {{- end }}
             {{- if eq .Values.database.driver "postgres" }}
             - name: DATABASE_URL
               valueFrom:

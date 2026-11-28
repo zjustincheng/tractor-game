@@ -19,6 +19,7 @@ import { registerRoomRoutes } from './room-routes.js';
 import { roomPersistenceMode } from './room-storage.js';
 import type { BotPolicy } from './bot-policy.js';
 import type { LanguageModelClient } from './language-model.js';
+import { startSoloBackupServer } from './solo-backup.js';
 
 export function buildApp(
   options: {
@@ -31,6 +32,7 @@ export function buildApp(
     databaseUrl?: string;
     sqlitePath?: string;
     roomRepository?: RoomRepository<Room>;
+    soloBackup?: { socketPath: string; directory: string };
   } = {},
 ) {
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4096 });
@@ -60,8 +62,18 @@ export function buildApp(
 
   registerPracticeRoutes(app);
   registerRoundRoutes(app, options);
-  registerBotRoutes(app, options);
+  const captureSolo = registerBotRoutes(app, options);
   registerRoomRoutes(app, options);
+  if (options.soloBackup) {
+    const { socketPath, directory } = options.soloBackup;
+    let backup: Awaited<ReturnType<typeof startSoloBackupServer>> | undefined;
+    app.addHook('onReady', async () => {
+      backup = await startSoloBackupServer(socketPath, directory, captureSolo);
+    });
+    app.addHook('onClose', async () => {
+      await backup?.close();
+    });
+  }
 
   // Stateless practice deal, not a live match. No endpoint exposes the other hands.
   app.post('/api/practice-preview', async (request, reply) => {

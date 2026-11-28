@@ -15,5 +15,7 @@ releases:
           tag: {{ requiredEnv "IMAGE_TAG" | quote }}
         ingress:
           enabled: {{ env "INGRESS_ENABLED" | default "true" }}
+        backup:
+          enabled: {{ env "BACKUP_ENABLED" | default "true" }}
     secrets:
       - ./secrets.enc.yaml

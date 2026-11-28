@@ -22,7 +22,7 @@ export BACKUP_SOURCE BACKUP_FILE HEALTH_URL
 	roblox-test roblox-build roblox-serve compose-config docker-build up deploy \
 	down stop restart status logs health db-up db-stop db-shell backup backup-check docker-backup
 
-.PHONY: compose-deploy compose-health k8s-lint k8s-validate k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup k8s-data-backup
+.PHONY: compose-deploy compose-health k8s-lint k8s-validate k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup k8s-data-backup k8s-backup-now
 
 help: ## List tasks; pass ARGS='...' to npm commands and SERVICE=backend to logs/stop/restart
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -203,13 +203,18 @@ k8s-backup: ## Dump the Tractor PostgreSQL database; requires BACKUP_FILE (custo
 		$(KUBECTL) -n database exec statefulset/postgres -- pg_dump -U postgres -Fc tractor_game > "$$backup_tmp" && \
 		mv -- "$$backup_tmp" "$$BACKUP_FILE"
 
-k8s-data-backup: ## Archive the running backend's solo-save PVC; requires BACKUP_FILE=...tar.gz
+k8s-data-backup: ## Capture consistent online solo state; requires BACKUP_FILE=...tar.gz
 	@test -n "$$BACKUP_FILE" || { echo 'Set BACKUP_FILE=/secure/path/tractor-data.tar.gz' >&2; exit 1; }
 	@case "$$BACKUP_FILE" in *.tar.gz) ;; *) echo 'BACKUP_FILE must end in .tar.gz' >&2; exit 1 ;; esac; \
 		umask 077; \
 		backup_tmp=$$(mktemp "$$BACKUP_FILE.tmp.XXXXXX") || exit 1; \
 		trap 'rm -f "$$backup_tmp"' EXIT; \
 		trap 'exit 1' HUP INT TERM; \
-		$(KUBECTL) -n $(K8S_NAMESPACE) exec deployment/tractor-game -c backend -- tar -czf - -C /app/data . > "$$backup_tmp" && \
+		$(KUBECTL) -n $(K8S_NAMESPACE) exec deployment/tractor-game -c backend -- node /app/backend/dist/solo-backup-client.js > "$$backup_tmp" && \
 		tar -tzf "$$backup_tmp" > /dev/null && \
 		mv -- "$$backup_tmp" "$$BACKUP_FILE"
+
+k8s-backup-now: ## Run the scheduled encrypted/off-cluster solo backup immediately
+	@job="tractor-game-solo-manual-$$(date -u +%Y%m%d%H%M%S)"; \
+		$(KUBECTL) -n $(K8S_NAMESPACE) create job --from=cronjob/tractor-game-solo-backup "$$job" && \
+		$(KUBECTL) -n $(K8S_NAMESPACE) wait --for=condition=Complete "job/$$job" --timeout=900s

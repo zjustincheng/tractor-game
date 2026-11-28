@@ -95,9 +95,9 @@ make k8s-backup BACKUP_FILE=/secure/backups/tractor.dump
 make k8s-data-backup BACKUP_FILE=/secure/backups/tractor-data.tar.gz
 ```
 
-`backup` defaults to `backend/data/matches`, matching `npm run dev`. `docker-backup` archives `/app/data` from the running backend and publishes the archive only after it passes a tar readability check. Both contain private game state; keep the output protected. These are file archives, not PostgreSQL dumps or transaction-consistent backups during concurrent writes. Quiesce game mutations for a consistent file snapshot. `backup-check` verifies archive readability, not application-level recovery. Roblox tasks are `roblox-test` (Lua), `roblox-build` (the Node.js XML builder), and `roblox-serve` (Rojo).
+`backup` defaults to `backend/data/matches`, matching `npm run dev`. `docker-backup` archives `/app/data` from the running backend and publishes the archive only after it passes a tar readability check. Both contain private game state; keep the output protected. These file archives do not dump PostgreSQL. The Kubernetes online snapshot captures solo matches without pausing game writes; `backup-check` verifies archive readability, not application-level recovery. Roblox tasks are `roblox-test` (Lua), `roblox-build` (the Node.js XML builder), and `roblox-serve` (Rojo).
 
-For Kubernetes, `k8s-backup` creates a custom-format PostgreSQL dump, while `k8s-data-backup` exports the running backend's PVC files. They cover separate data stores. Use `backup-check` only for tar.gz file archives; use PostgreSQL tools for database dumps. For a consistent PVC snapshot, quiesce game mutations first; when using SQLite, quiesce all room writes as well, since archiving a live WAL database is not an online SQLite backup.
+For Kubernetes, `k8s-backup` creates a custom-format PostgreSQL dump, while `k8s-data-backup` requests an online, consistent solo-save snapshot from the running backend. They cover separate data stores. Use `backup-check` only for tar.gz file archives; use PostgreSQL tools for database dumps. The scheduled encrypted solo backup is documented in the [Kubernetes runbook](docs/kubernetes.md).
 
 ### Git hooks
 

@@ -1103,4 +1103,5 @@ export function registerBotRoutes(
       }
     },
   );
+  return (directory: string) => sessions.captureSnapshot(directory, now());
 }

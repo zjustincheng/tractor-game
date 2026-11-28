@@ -35,3 +35,13 @@ frontend:
     limits:
       cpu: 200m
       memory: 128Mi
+backup:
+  enabled: false
+  image: localhost:5000/tractor-game-backup
+  schedule: '30 3 * * *'
+  timeZone: America/Chicago
+  retentionDays: 14
+  agePublicKey: age1sgvvw6z95cptvlqghwuwzxr224f78veac8lxepz8vvzww8gghu6qlrthm5
+  target: ''
+  sshPrivateKey: ''
+  sshKnownHosts: ''

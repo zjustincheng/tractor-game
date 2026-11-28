@@ -4,6 +4,14 @@ import { openAIClient } from './language-model.js';
 
 const app = buildApp({
   logger: true,
+  ...(process.env.SOLO_BACKUP_SOCKET
+    ? {
+        soloBackup: {
+          socketPath: process.env.SOLO_BACKUP_SOCKET,
+          directory: process.env.SOLO_BACKUP_DIR ?? '/app/data/backup-captures',
+        },
+      }
+    : {}),
   ...(process.env.OPENAI_API_KEY
     ? {
         languageModel: openAIClient(

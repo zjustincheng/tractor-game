@@ -1,0 +1,114 @@
+{{- if .Values.backup.enabled }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-backup
+type: Opaque
+stringData:
+  id_ed25519: {{ required "backup.sshPrivateKey is required" .Values.backup.sshPrivateKey | quote }}
+  known_hosts: {{ required "backup.sshKnownHosts is required" .Values.backup.sshKnownHosts | quote }}
+  BACKUP_TARGET: {{ required "backup.target is required" .Values.backup.target | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-backup
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-backup
+rules:
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [pods/exec]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-backup
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-backup
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ .Release.Name }}-backup
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-solo-backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  timeZone: {{ .Values.backup.timeZone }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: {{ .Release.Name }}-backup
+          restartPolicy: Never
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          containers:
+            - name: backup
+              image: "{{ .Values.backup.image }}:{{ .Values.image.tag }}"
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                runAsNonRoot: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              env:
+                - name: APP_NAMESPACE
+                  value: {{ .Release.Namespace }}
+                - name: APP_NAME
+                  value: {{ .Release.Name }}
+                - name: AGE_PUBLIC_KEY
+                  value: {{ .Values.backup.agePublicKey | quote }}
+                - name: RETENTION_DAYS
+                  value: {{ .Values.backup.retentionDays | quote }}
+                - name: BACKUP_TARGET
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Release.Name }}-backup
+                      key: BACKUP_TARGET
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              volumeMounts:
+                - name: ssh
+                  mountPath: /etc/tractor-backup-ssh
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: ssh
+              secret:
+                secretName: {{ .Release.Name }}-backup
+                defaultMode: 0440
+                items:
+                  - key: id_ed25519
+                    path: id_ed25519
+                  - key: known_hosts
+                    path: known_hosts
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi
+{{- end }}

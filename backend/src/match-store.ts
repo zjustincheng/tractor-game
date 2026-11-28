@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import type { BotMatch } from './bot-match.js';
 
 export interface SavedMatch {
@@ -85,6 +86,44 @@ export class MatchStore {
   }
   [Symbol.iterator]() {
     return this.entries[Symbol.iterator]();
+  }
+  /** Run synchronously on the owning event loop: no command can interleave. */
+  captureSnapshot(directory: string, capturedAt: number) {
+    mkdirSync(directory, { mode: 0o700 });
+    try {
+      const matches = join(directory, 'matches');
+      mkdirSync(matches, { mode: 0o700 });
+      const manifest = {
+        format: 'tractor-solo-backup-v1',
+        capturedAt,
+        matches: [...this.entries].map(([id, entry]) => {
+          const file = `${id}.json`;
+          const content = JSON.stringify({ format: 1, entry });
+          writeFileSync(join(matches, file), content, {
+            mode: 0o600,
+            flag: 'wx',
+          });
+          return {
+            file,
+            revision: entry.revision,
+            touched: entry.touched,
+            sha256: createHash('sha256').update(content).digest('hex'),
+          };
+        }),
+      };
+      writeFileSync(
+        join(directory, 'manifest.json'),
+        JSON.stringify(manifest),
+        {
+          mode: 0o600,
+          flag: 'wx',
+        },
+      );
+      return { directory, matchCount: manifest.matches.length };
+    } catch (error) {
+      rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
   }
   set(id: string, entry: SavedMatch) {
     if (!validId.test(id)) throw new Error('Invalid match ID.');

@@ -28,9 +28,9 @@ until curl --fail --silent "http://127.0.0.1:$registry_port/v2/" > /dev/null; do
 done
 kill -0 "$forward_pid"
 
-for component in backend frontend; do
+for component in backend frontend backup; do
   image="127.0.0.1:$registry_port/tractor-game-$component:$image_tag"
   docker build -f "$root_dir/infrastructure/$component.Dockerfile" -t "$image" "$root_dir"
   docker push "$image"
 done
-echo "Published both Tractor images with tag $image_tag to the cluster's local-registry."
+echo "Published Tractor frontend, backend, and backup images with tag $image_tag to the cluster's local-registry."
