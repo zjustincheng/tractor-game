@@ -41,7 +41,13 @@ Run `make check` (`npm run check`) and `make test-e2e` (`npm run test:e2e`). Bro
 
 ## Current tooling verification
 
-`make check` passed with 355 rules/API tests, 12 isolated Git hook integration cases, formatting, tracked-file secret scanning, lint, TypeScript checks, and both production builds. The two PostgreSQL cases were skipped in this command because `TEST_DATABASE_URL` was not set. The request-ID correction was separately verified with both PostgreSQL cases passing and [CI run 46097533435](https://github.com/zjustincheng/tractor-game/actions/runs/46097533435) completing its PostgreSQL, browser, Compose, and container-build stages. That CI run predates the hook and Makefile changes; it does not establish remote CI results for those changes.
+`npm run check` passed with 358 rules/API/storage tests, 12 isolated Git hook integration cases, formatting, tracked-file secret scanning, lint, TypeScript checks, and both production builds. The two PostgreSQL cases were skipped in this command because `TEST_DATABASE_URL` was not set; they passed separately against isolated schemas on the default cluster's PostgreSQL 17 service. [CI run 46097533435](https://github.com/zjustincheng/tractor-game/actions/runs/46097533435) is an earlier successful pipeline and does not establish remote CI results for the Kubernetes changes.
+
+## SQLite and Kubernetes migration coverage
+
+Three SQLite cases verify configuration selection and ambiguity rejection; independent connections, invite-code collisions and competing revisions; rejected/thrown mutations; atomic snapshot/event rollback and retry; private database-file permissions; restart recovery; expiry and cascading event cleanup; and API authorization, private views, stale commands, and duplicate request IDs. The storage tests use actual SQLite files and connections in one Node.js process, not worker-process stress tests. The same route implementation remains shared with PostgreSQL.
+
+Helm lint and Kubernetes dry runs validate PostgreSQL and SQLite chart modes, including staging without ingress. The chart enforces one replica and Recreate updates for solo file ownership. Production migration and operation steps are recorded in [the Kubernetes runbook](kubernetes.md). Browser layout is unchanged; API/storage and deployment checks are the coverage focus for this migration.
 
 ## Historical persistence milestone verification
 

@@ -23,6 +23,9 @@ const app = buildApp({
   ...(process.env.DATABASE_URL
     ? { databaseUrl: process.env.DATABASE_URL }
     : {}),
+  ...(process.env.ROOM_SQLITE_PATH
+    ? { sqlitePath: process.env.ROOM_SQLITE_PATH }
+    : {}),
   ...(process.env.BOT_MATCH_DIR === ':memory:'
     ? {}
     : { saveDirectory: process.env.BOT_MATCH_DIR ?? 'data/matches' }),

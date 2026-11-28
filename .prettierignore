@@ -6,3 +6,6 @@ coverage
 playwright-report
 test-results
 **/data
+charts/*/templates/
+helmfile.yaml.gotmpl
+secrets.enc.yaml

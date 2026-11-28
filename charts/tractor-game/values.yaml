@@ -1,0 +1,37 @@
+replicaCount: 1
+image:
+  backend: localhost:5000/tractor-game-backend
+  frontend: localhost:5000/tractor-game-frontend
+  tag: latest
+  pullPolicy: IfNotPresent
+service:
+  port: 80
+database:
+  driver: postgres
+  url: ''
+  existingSecret: tractor-game-config
+  sqlitePath: /app/data/rooms.sqlite
+persistence:
+  storageClass: local-path
+  size: 1Gi
+ingress:
+  enabled: true
+  className: traefik
+  host: tractor.culater.cc
+  cloudflareTunnelId: 4c05ccd5-59ed-4bb7-9460-599af41922f2
+backend:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: '1'
+      memory: 1Gi
+frontend:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

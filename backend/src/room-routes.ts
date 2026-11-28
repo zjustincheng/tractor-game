@@ -1,5 +1,4 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import {
   roomCreateSchema,
@@ -26,8 +25,7 @@ import {
   nextDealer,
 } from '@tractor/rules';
 import type { Card, MatchState, PLAYER_COUNTS } from '@tractor/rules';
-import { MemoryRoomRepository } from './room-repository.js';
-import { PostgresRoomStore } from './postgres-room-store.js';
+import { createRoomRepository } from './room-storage.js';
 import type { RoomRepository } from './room-repository.js';
 
 interface RoomPlayer {
@@ -192,20 +190,13 @@ export function registerRoomRoutes(
     now?: () => number;
     saveDirectory?: string;
     databaseUrl?: string;
+    sqlitePath?: string;
     roomRepository?: RoomRepository<Room>;
   } = {},
 ) {
   const now = options.now ?? Date.now;
   const rooms: RoomRepository<Room> =
-    options.roomRepository ??
-    (options.databaseUrl
-      ? new PostgresRoomStore<Room>(options.databaseUrl, now)
-      : new MemoryRoomRepository<Room>(
-          now,
-          options.saveDirectory
-            ? join(options.saveDirectory, 'rooms')
-            : undefined,
-        ));
+    options.roomRepository ?? createRoomRepository<Room>(options);
   app.addHook('onReady', async () => {
     await rooms.initialize();
   });

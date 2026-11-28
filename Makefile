@@ -5,15 +5,24 @@ COMPOSE ?= docker compose -f docker-compose.yml
 ARGS ?=
 SERVICE ?=
 WAIT_TIMEOUT ?= 120
-HEALTH_URL ?= http://127.0.0.1:8084/api/health
+HEALTH_URL ?= https://tractor.culater.cc/api/health
 BACKUP_SOURCE ?= backend/data/matches
 BACKUP_FILE ?=
+KUBECTL ?= kubectl --context default
+HELMFILE ?= helmfile
+K8S_NAMESPACE ?= tractor-game
+K8S_CHART ?= charts/tractor-game
+K8S_ADDR ?= 192.168.2.56
+IMAGE_TAG ?= $(shell git rev-parse --short=12 HEAD)
+export IMAGE_TAG
 export BACKUP_SOURCE BACKUP_FILE HEALTH_URL
 
 .PHONY: help install hooks dev build start check lint typecheck format format-check \
 	secrets test test-watch test-hooks test-postgres test-e2e browser-install \
 	roblox-test roblox-build roblox-serve compose-config docker-build up deploy \
 	down stop restart status logs health db-up db-stop db-shell backup backup-check docker-backup
+
+.PHONY: compose-deploy k8s-lint k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup
 
 help: ## List tasks; pass ARGS='...' to npm commands and SERVICE=backend to logs/stop/restart
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -87,7 +96,10 @@ docker-build: ## Build production images without changing running containers
 up: compose-config ## Start existing images and wait for services
 	$(COMPOSE) up -d --no-build --wait --wait-timeout "$(WAIT_TIMEOUT)"
 
-deploy: compose-config ## Build and deploy the current checkout, then wait for services
+deploy: ## Build, publish to the cluster registry, and deploy with Helmfile
+	$(MAKE) k8s-release
+
+compose-deploy: compose-config ## Build/start the local Docker Compose fallback (no public tunnel)
 	$(COMPOSE) up -d --build --wait --wait-timeout "$(WAIT_TIMEOUT)"
 	$(COMPOSE) ps
 
@@ -136,4 +148,49 @@ docker-backup: ## Archive /app/data from the running backend; requires BACKUP_FI
 		trap 'exit 1' HUP INT TERM; \
 		$(COMPOSE) exec -T backend tar -czf - -C /app data > "$$backup_tmp" && \
 		tar -tzf "$$backup_tmp" > /dev/null && \
+		mv -- "$$backup_tmp" "$$BACKUP_FILE"
+
+k8s-lint: ## Lint the Helm chart with public defaults
+	helm lint $(K8S_CHART)
+
+k8s-template: ## Render public chart manifests without decrypting database credentials
+	helm template tractor-game $(K8S_CHART) --namespace $(K8S_NAMESPACE) --set-string image.tag="$(IMAGE_TAG)"
+
+k8s-diff: ## Preview the Helmfile upgrade with secrets suppressed
+	$(HELMFILE) diff --suppress-secrets
+
+k8s-push: ## Build/push images through the default cluster's local-registry
+	sh scripts/push-k8s-images.sh
+
+k8s-deploy: ## Deploy the image tagged IMAGE_TAG to the default cluster using Helmfile
+	$(HELMFILE) sync
+
+k8s-release: ## Lint, publish, and deploy the current Git revision in sequence
+	$(MAKE) k8s-lint
+	$(MAKE) k8s-push
+	$(MAKE) k8s-deploy
+
+k8s-status: ## Show Tractor resources in the default Kubernetes cluster
+	$(KUBECTL) -n $(K8S_NAMESPACE) get deployment,pod,service,ingress,pvc
+
+k8s-logs: ## Follow backend logs in Kubernetes
+	$(KUBECTL) -n $(K8S_NAMESPACE) logs deployment/tractor-game -c backend --follow --tail=100
+
+k8s-restart: ## Restart Tractor and wait for the Recreate rollout
+	$(KUBECTL) -n $(K8S_NAMESPACE) rollout restart deployment/tractor-game
+	$(KUBECTL) -n $(K8S_NAMESPACE) rollout status deployment/tractor-game --timeout=180s
+
+k8s-check: ## Check LAN ingress and public HTTPS health (expects PostgreSQL mode)
+	@curl --fail --silent --show-error --max-time 20 -H 'Host: tractor.culater.cc' 'http://$(K8S_ADDR)/api/health'
+	@printf '\n'
+	@curl --fail --silent --show-error --max-time 20 'https://tractor.culater.cc/api/health'
+	@printf '\n'
+
+k8s-backup: ## Dump the Tractor PostgreSQL database; requires BACKUP_FILE (custom-format dump)
+	@test -n "$$BACKUP_FILE" || { echo 'Set BACKUP_FILE=/secure/path/tractor.dump' >&2; exit 1; }
+	@umask 077; \
+		backup_tmp=$$(mktemp "$$BACKUP_FILE.tmp.XXXXXX") || exit 1; \
+		trap 'rm -f "$$backup_tmp"' EXIT; \
+		trap 'exit 1' HUP INT TERM; \
+		$(KUBECTL) -n database exec statefulset/postgres -- pg_dump -U postgres -Fc tractor_game > "$$backup_tmp" && \
 		mv -- "$$backup_tmp" "$$BACKUP_FILE"

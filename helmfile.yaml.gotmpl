@@ -1,0 +1,19 @@
+helmDefaults:
+  atomic: true
+  wait: true
+  timeout: 300
+  createNamespace: true
+
+releases:
+  - name: tractor-game
+    namespace: tractor-game
+    kubeContext: default
+    chart: ./charts/tractor-game
+    values:
+      - ./charts/tractor-game/values.yaml
+      - image:
+          tag: {{ requiredEnv "IMAGE_TAG" | quote }}
+        ingress:
+          enabled: {{ env "INGRESS_ENABLED" | default "true" }}
+    secrets:
+      - ./secrets.enc.yaml

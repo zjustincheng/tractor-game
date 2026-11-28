@@ -7,6 +7,7 @@ services:
     init: true
     environment:
       DATABASE_URL: ${DATABASE_URL:-}
+      ROOM_SQLITE_PATH: ${ROOM_SQLITE_PATH:-}
     # Solo saves still require one owner; PostgreSQL shares multiplayer rooms only.
     volumes: ['match-data:/app/data']
     restart: unless-stopped
@@ -30,17 +31,6 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
-
-  # Cloudflare Tunnel container (cloudflared)
-  tunnel:
-    image: cloudflare/cloudflared:latest
-    container_name: tractor-game-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-${TUNNEL_TOKEN:-}}
-    depends_on:
-      - frontend
 
   # Optional shared room persistence. Set DATABASE_URL to connect the backend.
   postgres:

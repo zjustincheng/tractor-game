@@ -8,3 +8,6 @@ coverage
 .env.*
 *.log
 **/data
+secrets.yaml
+secrets.enc.yaml
+secrets.enc.yaml.dec

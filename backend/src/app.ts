@@ -16,6 +16,7 @@ import { registerBotRoutes } from './bot-routes.js';
 import type { RoomRepository } from './room-repository.js';
 import type { Room } from './room-routes.js';
 import { registerRoomRoutes } from './room-routes.js';
+import { roomPersistenceMode } from './room-storage.js';
 import type { BotPolicy } from './bot-policy.js';
 import type { LanguageModelClient } from './language-model.js';
 
@@ -28,11 +29,13 @@ export function buildApp(
     now?: () => number;
     saveDirectory?: string;
     databaseUrl?: string;
+    sqlitePath?: string;
     roomRepository?: RoomRepository<Room>;
   } = {},
 ) {
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 4096 });
   const pickIndex = options.pickIndex ?? randomInt;
+  const persistenceMode = roomPersistenceMode(options);
 
   app.addHook('onSend', async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -42,11 +45,7 @@ export function buildApp(
   app.get('/api/health', async () => ({
     status: 'ok',
     rulesVersion: RULES_VERSION,
-    multiplayerPersistence: options.databaseUrl
-      ? 'postgres'
-      : options.saveDirectory
-        ? 'file-single-instance'
-        : 'memory',
+    multiplayerPersistence: persistenceMode,
   }));
   app.get('/api/config', async () => ({
     rulesVersion: RULES_VERSION,
@@ -55,11 +54,7 @@ export function buildApp(
       practicePreview: true,
       practiceTricks: true,
       multiplayer: true,
-      multiplayerPersistence: options.databaseUrl
-        ? 'postgres'
-        : options.saveDirectory
-          ? 'file-single-instance'
-          : 'memory',
+      multiplayerPersistence: persistenceMode,
     },
   }));
 

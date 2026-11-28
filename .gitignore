@@ -8,4 +8,6 @@ test-results/
 !.env.example
 .DS_Store
 *.log
+secrets.yaml
+secrets.enc.yaml.dec
 data/

@@ -39,9 +39,9 @@ You are seat 1 on team A; all remaining seats are bots. Choose **Bot difficulty*
 
 ### Saved matches
 
-The server saves accepted commands before responding. By default, solo snapshots live in `data/matches` relative to the backend's working directory (`backend/data/matches` with `npm run dev`), while multiplayer rooms use the sibling `data/matches/rooms` directory. Set `BOT_MATCH_DIR` to an absolute path to choose another location, or `:memory:` for disposable sessions. Save files contain all private hands and must remain server-side. They are excluded from Git and container builds. A single backend instance must own each solo save directory. Multiplayer rooms can instead use shared PostgreSQL storage, as described below.
+The server saves accepted commands before responding. By default, solo snapshots live in `data/matches` relative to the backend's working directory (`backend/data/matches` with `npm run dev`), while multiplayer rooms use the sibling `data/matches/rooms` directory. Set `BOT_MATCH_DIR` to an absolute path to choose another location, or `:memory:` for disposable sessions. Save files contain all private hands and must remain server-side. They are excluded from Git and container builds. A single backend instance must own each solo save directory. Multiplayer rooms can instead use shared PostgreSQL or SQLite storage, as described below.
 
-Docker Compose mounts the `match-data` volume at `/app/data` (named `tractor-game_match-data` with the default project name), which survives container replacement. Without `DATABASE_URL`, solo matches and multiplayer rooms use JSON files in this volume; SQLite is not used. Back up the save directory or volume to retain matches elsewhere; deleting the volume deletes its saves. The file store supports one backend process per directory. Invalid saves cause a clear startup failure rather than being silently overwritten. This is snapshot recovery, not a complete event replay system.
+Production runs on Kubernetes: solo JSON snapshots persist on PVC `tractor-game-data`, and multiplayer rooms use the shared cluster PostgreSQL database. The Helm chart enforces one replica with `Recreate` updates. The local Compose fallback mounts `match-data` at `/app/data`; rooms use JSON by default, PostgreSQL with `DATABASE_URL`, or SQLite with `ROOM_SQLITE_PATH`. Do not set both database options. See the [Kubernetes deployment runbook](docs/kubernetes.md) for the cluster setup, rollout, migration, backups, and rollback.
 
 Trump cards are marked in your hand. Selection feedback explains follow obligations and whether a legal selection can compete for the trick; it does not predict unseen cards. The table shows captured points, penalty adjustments, current trick points, and the current winner. Failed-gamble explanations remain visible after the bots finish responding.
 
@@ -62,7 +62,7 @@ To test alongside running dev servers: `E2E_WEB_PORT=3100 E2E_API_PORT=4100 PLAY
 
 ### Common tasks with Make
 
-Run `make` or `make help` from the repository root to list tasks. The Makefile wraps the existing npm scripts and root Docker Compose entrypoint; GNU Make is the only extra task-runner dependency.
+Run `make` or `make help` from the repository root to list tasks. The Makefile wraps npm, Helmfile, and the local Docker Compose fallback; GNU Make is the only extra task-runner dependency.
 
 ```sh
 make install                         # npm ci, including Git hook installation
@@ -71,13 +71,15 @@ make check                           # all repository checks, unit/API tests, an
 make test ARGS='backend/src/room-routes.test.ts'
 make browser-install                 # Chromium plus system dependencies
 E2E_WEB_PORT=3100 E2E_API_PORT=4100 make test-e2e
-make deploy                          # build, replace containers, wait for startup
-make status
-make logs SERVICE=backend
-make health                          # HTTP health through the frontend
+make deploy                          # lint, publish images, deploy to default Kubernetes
+make k8s-status
+make k8s-logs
+make health                          # public HTTPS health endpoint
 ```
 
-`make up` starts already built images; `make docker-build` builds without replacing running containers. `make stop`, `make restart`, and `make down` control the stack; `down` retains its data volumes. `SERVICE` selects a service for logs, stop, or restart. Override `WAIT_TIMEOUT=180` for slow startup, `HEALTH_URL=http://127.0.0.1:8085/api/health` for another port, or `COMPOSE='docker --context staging compose -f docker-compose.yml'` for another Docker context. The deployment target deploys the current checkout without fetching or pulling Git changes. Compose reads the existing `.env`; validation uses `config --quiet` to avoid printing resolved credentials.
+`make deploy` and `./infrastructure/deploy.sh` publish both images to the default cluster's local-registry and deploy using Helmfile. `IMAGE_TAG` defaults to the current Git revision; use `make k8s-deploy IMAGE_TAG=<published-revision>` to deploy a specific existing image. Helmfile decrypts SOPS credentials, waits for startup, and uses atomic upgrades. `make k8s-diff`, `make k8s-template`, and `make k8s-check` provide deployment inspection and health checks. See [docs/kubernetes.md](docs/kubernetes.md) for prerequisites and storage constraints.
+
+For local Compose, `make compose-deploy` builds/starts the fallback, `make up` starts existing images, and `make docker-build` only builds. `make stop`, `make restart`, and `make down` control that local stack; `down` retains data volumes. `SERVICE` selects a service for logs, stop, or restart. `WAIT_TIMEOUT=180` overrides the local Compose startup wait. Use `make health HEALTH_URL=http://127.0.0.1:8084/api/health` to check the local stack. Local Compose reads `.env` and does not run a Cloudflare Tunnel.
 
 `make db-up` starts only the optional PostgreSQL service. Set `DATABASE_URL` separately to select it for multiplayer rooms; database startup alone does not switch the backend's persistence mode. `make db-shell` opens psql, and `make db-stop` stops the database while retaining its volume. Run `TEST_DATABASE_URL=... make test-postgres` against a test database; the suite creates temporary schemas.
 
@@ -118,13 +120,14 @@ Only the exact checked-in local/CI PostgreSQL example URLs are allowed by Secret
 - `frontend/src/`: React practice table and responsive card UI. Card faces use CSS and text; no external assets or fonts are fetched.
 - `tests/browser/`: Playwright desktop/mobile journeys.
 - `infrastructure/`: container builds, nginx proxy, local Compose services.
+- `charts/tractor-game/` and `helmfile.yaml.gotmpl`: production Kubernetes deployment.
 - `docs/`: rule decisions, architecture, and verification notes.
 
 Colocate rules/API tests as `*.test.ts`; browser tests use `*.spec.ts`. Use strict TypeScript, two-space indentation, Prettier, and ESLint. Seats are zero-indexed **counterclockwise**; even seats are team A, odd seats team B.
 
 ## API and configuration
 
-- `GET /api/health`: process health, rules version, and multiplayer persistence mode (`memory`, `file-single-instance`, or `postgres`).
+- `GET /api/health`: process health, rules version, and multiplayer persistence mode (`memory`, `file-single-instance`, `sqlite`, or `postgres`).
 - `POST /api/bot-matches`: `{ "playerCount": 4 }`; creates a solo match.
 - `GET /api/bot-matches/:id`: returns the human hand, public table, legal declaration options, and suggested cards.
 - `GET /api/bot-matches/:id/replay`: downloads the match's replay metadata and accepted player/bot events as a JSON archive.
@@ -138,7 +141,7 @@ Colocate rules/API tests as `*.test.ts`; browser tests use `*.spec.ts`. Use stri
 - `POST /api/rooms/:code/game/commands`: `{ "action": "play", "token": "...", "cardIds": ["..."], "revision": 1 }`; validates declaration, timer, kitty, and trick commands per player. The home page includes the create/join lobby and private hand controls.
 - `GET /api/config`: supported table sizes, thresholds, and implemented capabilities.
 
-For the supported single-instance deployment, run `make deploy` or `./infrastructure/deploy.sh`. Both use the root `docker-compose.yml`, validate Compose, rebuild both images, start the stack, wait for startup, and print service status. The startup timeout defaults to 120 seconds; use `make deploy WAIT_TIMEOUT=180` or `WAIT_TIMEOUT=180 ./infrastructure/deploy.sh` to override it. The standalone script needs Docker Compose; Make is required only for the Makefile tasks. The persistent `match-data` volume stores `BOT_MATCH_DIR`.
+For production, run `make deploy` with access to the default Kubernetes context, local-registry, SOPS key, and Helmfile. The [deployment runbook](docs/kubernetes.md) describes the shared cluster services and the one-replica solo-save constraint.
 The backend places an owner lock in the room save directory and refuses a second process on the same volume; use one owner per file save directory. PostgreSQL room mode does not acquire the room file lock; solo save directories must still remain separate per backend instance.
 
 - `POST /api/practice-preview`: `{ "playerCount": 4, "level": "2", "trumpSuit": "spades" }`. Use `null` for no-suit trump. Returns seat 0's hand, public seat counts, and kitty count; never other hands or buried cards. Preview IDs are informational, not resumable sessions.
@@ -155,31 +158,11 @@ Practice rounds are intentionally in-memory and expire when the backend restarts
 
 `PORT` and `HOST` configure the backend (defaults `4000`, `127.0.0.1`). `API_TARGET` configures Vite's backend proxy. Set these in the shell; the backend does not load `.env` files automatically. Never put secrets in frontend configuration.
 
-## Containers and Cloudflare Tunnel
+## Kubernetes and local containers
 
-To run the application locally in Docker and expose it publicly using Cloudflare Tunnel:
+Production deployment uses the chart in `charts/tractor-game` and `helmfile.yaml.gotmpl`, with shared PostgreSQL, cloudflared, external-dns, Traefik, and local-registry from the default cluster. The public hostname remains **https://tractor.culater.cc**. Credentials are stored in `secrets.enc.yaml` using SOPS. See [docs/kubernetes.md](docs/kubernetes.md).
 
-1. Copy `.env.example` to `.env`:
-   ```sh
-   cp .env.example .env
-   ```
-2. Configure `PORT` (defaults to `8084`) and your `CLOUDFLARE_TUNNEL_TOKEN` from the Cloudflare Zero Trust Dashboard (_Networks > Tunnels > Add/Select Tunnel > Docker_). In the Public Hostname tab of your tunnel, route traffic to `http://frontend:80`.
-3. Start the containers:
-   ```sh
-   docker compose up --build -d
-   ```
-   Or use the deployment script:
-   ```sh
-   ./infrastructure/deploy.sh
-   ```
-
-The frontend is served locally on `http://127.0.0.1:8084` (or your configured `PORT`) and exposed publicly through your Cloudflare Tunnel. Stop the stack with:
-
-```sh
-docker compose down
-```
-
-PostgreSQL is optional and excluded from the default stack.
+For local container development, copy `.env.example` to `.env` and run `make compose-deploy` or `docker compose up --build -d`. The frontend listens on `http://127.0.0.1:8084` (override `PORT` in `.env`). `docker compose down` stops that local stack while retaining its volumes. It does not expose a public tunnel. The optional PostgreSQL service requires the `persistence` profile and an explicit `DATABASE_URL`.
 
 ## Shared multiplayer storage
 
@@ -198,9 +181,17 @@ For the container backend, use the Compose service hostname:
 DATABASE_URL=postgres://tractor:tractor-local-only@postgres:5432/tractor docker compose -f infrastructure/compose.yaml --profile persistence up --build -d
 ```
 
+Alternatively, use SQLite for room storage without a database server:
+
+```sh
+ROOM_SQLITE_PATH=/absolute/private/path/rooms.sqlite npm run dev
+```
+
+Leave `DATABASE_URL` unset when selecting SQLite. The same `RoomRepository` abstraction, authorization, optimistic revisions, request-ID deduplication, and atomic snapshot/event rules apply. SQLite uses Node.js 24's built-in module, WAL, and `BEGIN IMMEDIATE`; production defaults to PostgreSQL. Solo games continue using JSON files regardless of the room database. Storage selection does not automatically migrate existing rooms.
+
 Each room mutation locks the latest database row before authorization and validation, then commits the new snapshot and a private event atomically. Stale game revisions return 409. The browser automatically restores its room token after refresh and polls the latest player-specific view. Invite codes are reserved atomically; rooms expire 24 hours after creation, and expired database rows/events are removed when another room is created.
 
-Multiple backend instances can share **multiplayer rooms** through this database. Solo matches remain local to each backend's file directory; do not share solo save directories or treat this as a complete load-balanced solo deployment. Existing JSON rooms are not automatically imported into PostgreSQL. The event log records accepted actions, but is not yet a complete deterministic replay log. Database tables contain private hands and session tokens and are never exposed directly to browsers.
+Multiple backend instances can share **multiplayer rooms** through this database. Solo matches remain local to each backend's file directory; do not share solo save directories or treat this as a complete load-balanced solo deployment. Existing JSON rooms are not automatically imported into PostgreSQL or SQLite. The event log records accepted actions, but is not yet a complete deterministic replay log. Database tables contain private hands and session tokens and are never exposed directly to browsers.
 
 ## Match data backups
 
