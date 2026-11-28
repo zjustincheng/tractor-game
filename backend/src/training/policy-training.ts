@@ -1,29 +1,25 @@
-import { learnedBotPolicy } from './bot-policy.js';
-import { DEFAULT_BOT_LEAD_WEIGHTS, RANKS, RULES_VERSION } from '@tractor/rules';
+import { RANKS, RULES_VERSION } from '@tractor/rules';
 import type { Team } from '@tractor/rules';
 import {
-  choosePolicyLead,
-  choosePolicyDeclaration,
-  choosePolicyBurial,
-  choosePolicyPlay,
   newPolicy,
   parsePolicy,
   POLICY_VERSION,
-  learnedLogitSpread,
   policyProbabilities,
 } from './learned-policy.js';
 import type { PolicyModel, PolicyExperience } from './learned-policy.js';
 import { parseConfig, generationSeeds, summarize } from './optimizer.js';
 import type { TrainingConfig, Evaluation } from './optimizer.js';
-import { playTrainingMatch, seededRandom } from './self-play.js';
+import { seededRandom } from './self-play.js';
 import type { SelfPlayResult } from './self-play.js';
+import type { EvaluationMatch, PracticeMatch } from './evaluation-match.js';
 import { updateFromOutcomes, newOptimizer } from './policy-update.js';
 import type { PolicyOptimizer } from './policy-update.js';
-import { roundReward } from './policy-reward.js';
+import {
+  playEvaluationMatches,
+  playPracticeMatches,
+} from './evaluation-pool.js';
 export { roundReward } from './policy-reward.js';
-import { heuristicPolicy } from '../bot-policy.js';
-import { compareAlternatives } from './counterfactual.js';
-import type { RoundPosition, ComparisonCounts } from './counterfactual.js';
+import type { ComparisonCounts } from './counterfactual.js';
 
 export interface PolicyReport {
   pointMarginVersion?: 2;
@@ -50,6 +46,15 @@ export interface PolicyReport {
   vsArchive: Evaluation | null;
   /** Held-out live Sharp; null when the cheaper gates already failed. */
   vsSharp?: Evaluation | null;
+  /** The Roblox game's built-in bots, which the champion will replace. */
+  vsRoblox?: Evaluation | null;
+  /** Set on Roblox-rules generations that have no champion to fall back on. */
+  robloxGuard?: {
+    recentWinRate: number | null;
+    bestWinRate: number | null;
+    bestGeneration: number | null;
+    returnedToBest: boolean;
+  };
   promoted: boolean;
   learnerReset?: boolean;
   /** Generations left before another rollback may fire, after this one. */
@@ -61,6 +66,7 @@ export interface PolicyReport {
     baseline: Evaluation;
     champion: Evaluation | null;
     sharp?: Evaluation | null;
+    roblox?: Evaluation | null;
   };
   promotionRevalidation?: {
     validatedAt: string;
@@ -93,6 +99,8 @@ export const PROMOTION_CHAMPION_SEEDS = 512;
 export const MIN_CHAMPION_REGRESSION_MARGIN = 0.5;
 /** Point loss must be bounded, but point superiority is not required. */
 export const MAX_PROMOTION_POINT_REGRESSION = 0.01;
+/** The Roblox re-test plays this many times the usual validation deals. */
+export const ROBLOX_CONFIRMATION_FACTOR = 2;
 /** Generations a reset learner is left alone. Improving on a champion means
  * being allowed to be slightly worse on the way, and a reset also clears both
  * Adam moment estimates: without this, evidence rebuilds in two generations
@@ -110,6 +118,79 @@ export function shouldRollbackLearner(
     bootstrapMarginInterval(championMargins, 0x51f15e).high <
       -MIN_CHAMPION_REGRESSION_MARGIN
   );
+}
+/** Roblox bot scores swing by about 20 wins in 256 from one generation to the
+ * next, so the learner is judged on an average of this many generations. */
+export const ROBLOX_GUARD_WINDOW = 4;
+/** Average win rate lost against the best stretch before the learner returns
+ * to it. Six points is about 15 wins in 256. */
+export const ROBLOX_GUARD_DROP = 0.06;
+export interface RobloxGuard {
+  recent: number[];
+  best: {
+    generation: number;
+    winRate: number;
+    lead: PolicyModel;
+    follow: PolicyModel;
+  } | null;
+}
+/** A champion gives the learner something to roll back to. Until one exists,
+ * this keeps the learner from the end of its best stretch against the Roblox
+ * bots and returns to it after a sustained drop. Clearing the window also
+ * leaves the restored learner a full window before it can be judged again. */
+export function resolveRobloxGuard(options: {
+  guard: RobloxGuard | undefined;
+  winRate: number;
+  generation: number;
+  evaluated: PolicyModelPair;
+}): { guard: RobloxGuard; returnTo: PolicyModelPair | null } {
+  const best = options.guard?.best ?? null;
+  const recent = [...(options.guard?.recent ?? []), options.winRate].slice(
+    -ROBLOX_GUARD_WINDOW,
+  );
+  if (recent.length < ROBLOX_GUARD_WINDOW)
+    return { guard: { recent, best }, returnTo: null };
+  const average = recent.reduce((sum, value) => sum + value, 0) / recent.length;
+  if (!best || average > best.winRate)
+    return {
+      guard: {
+        recent,
+        best: {
+          generation: options.generation,
+          winRate: average,
+          lead: parsePolicy(options.evaluated.lead),
+          follow: parsePolicy(options.evaluated.follow),
+        },
+      },
+      returnTo: null,
+    };
+  if (average < best.winRate - ROBLOX_GUARD_DROP)
+    return {
+      guard: { recent: [], best },
+      returnTo: {
+        lead: parsePolicy(best.lead),
+        follow: parsePolicy(best.follow),
+      },
+    };
+  return { guard: { recent, best }, returnTo: null };
+}
+function parseRobloxGuard(guard: RobloxGuard): RobloxGuard {
+  if (
+    !Array.isArray(guard.recent) ||
+    guard.recent.length > ROBLOX_GUARD_WINDOW ||
+    guard.recent.some((value) => typeof value !== 'number') ||
+    (guard.best !== null && typeof guard.best?.winRate !== 'number')
+  )
+    throw new Error('Invalid or incompatible policy checkpoint');
+  return {
+    recent: guard.recent,
+    best: guard.best && {
+      generation: guard.best.generation,
+      winRate: guard.best.winRate,
+      lead: parsePolicy(guard.best.lead),
+      follow: parsePolicy(guard.best.follow),
+    },
+  };
 }
 export function inferNonPromotionStreak(
   reports: readonly Pick<PolicyReport, 'promoted'>[],
@@ -186,6 +267,7 @@ export function resolveLearnerGenerationState(options: {
 }
 const COMPATIBLE_POLICY_VERSIONS = new Set([
   POLICY_VERSION,
+  'contextual-leads-v11-tactical-context',
   'contextual-leads-v10-adaptive-prior',
   'contextual-leads-v4-calibrated-exploration',
   'contextual-leads-v5-adaptive-prior',
@@ -202,6 +284,12 @@ export interface PolicyCheckpoint {
   /** Promotion must also beat live Sharp, an opponent practice never faces.
    * Defaults to on; older checkpoints adopt it on their next generation. */
   sharpGate?: boolean;
+  /** Train on the Roblox game's rules and practice more against its bots. */
+  robloxRules?: boolean;
+  /** Its bots make their own Chao Di calls; exported for the game. */
+  robloxChaodi?: boolean;
+  /** Best learner so far against the Roblox bots, while there is no champion. */
+  robloxGuard?: RobloxGuard;
   nonPromotionStreak?: number;
   generationsSincePromotion?: number;
   /** Generations left before another learner rollback may fire. */
@@ -340,6 +428,11 @@ export function parsePolicyCheckpoint(value: unknown): PolicyCheckpoint {
     followChampion: migrated ? null : followChampion,
     archive: checkpoint.archive.map(parsePolicy),
     sharpGate: checkpoint.sharpGate ?? true,
+    ...(checkpoint.robloxRules === true ? { robloxRules: true } : {}),
+    ...(checkpoint.robloxChaodi === true ? { robloxChaodi: true } : {}),
+    ...(checkpoint.robloxGuard
+      ? { robloxGuard: parseRobloxGuard(checkpoint.robloxGuard) }
+      : {}),
     rollbackCooldown: checkpoint.rollbackCooldown ?? 0,
     // A version migration retires the champion, which must re-earn its place,
     // but the archived opponents keep their value as sparring partners: their
@@ -674,169 +767,60 @@ export function trainPolicyGeneration(
   // learner is far ahead of it, the remaining practice is more useful against
   // champion/archive opponents.
   const opponents = [champion, ...archive].filter((p): p is Pair => p !== null);
-  function opponentPolicies(pair: Pair | 'sharp' | null) {
-    if (!pair) return {};
-    // Sharp plays with its own validated-throw information, exactly as a player
-    // meets it in the app. Practice never faces it, which is the point.
-    if (pair === 'sharp') return { opponentPolicy: heuristicPolicy('sharp') };
-    const policy = learnedBotPolicy(pair.lead, pair.follow);
-    return {
-      opponentLead: ((hand, trump, context) =>
-        policy.lead(hand, trump, context, [])) as NonNullable<
-        Parameters<typeof playTrainingMatch>[0]['opponentLead']
-      >,
-      opponentPlay: policy.follow,
-      opponentDeclaration: policy.declare,
-      opponentBurial: policy.bury,
-    };
-  }
   const practiceStarted = performance.now();
-  const continuation = learnedBotPolicy(leadBase, followBase);
+  const practice: PracticeMatch[] = [];
   for (const playerCount of checkpoint.config.playerCounts) {
     for (const [index, seed] of generationSeeds(
       checkpoint.config,
       generation,
       false,
     ).entries()) {
+      // Half of practice is the handcrafted baseline and the Roblox bots; a
+      // Roblox-rules run spends half on the Roblox bots alone.
+      const playsRoblox = checkpoint.robloxRules
+        ? index % 2 === 1
+        : index % 4 === 1;
       const opponent =
         index % 4 === 0
           ? null
-          : (opponents[
-              (generation + Math.floor(index / 2)) % opponents.length
-            ] ?? null);
-      for (const candidateTeam of ['A', 'B'] as const) {
-        let leadExperiences: PolicyExperience[] = [];
-        let followExperiences: PolicyExperience[] = [];
-        const rounds: typeof pending = [];
-        // Exploration uses a separate stream and cannot change the shuffled cards.
-        const pick = seededRandom(
-          (seed ^
-            Math.imul(playerCount, 7919) ^
-            (candidateTeam === 'A' ? 0x9e3779b9 : 0x85ebca6b)) >>>
-            0,
-        );
-        // Reservoir sampling covers the whole match with eight bounded positions.
-        // Its random stream cannot change deals or the acting policy's exploration.
-        const comparePick = seededRandom(
-          (seed ^
-            Math.imul(playerCount, 15485863) ^
-            (candidateTeam === 'A' ? 0x51ed270b : 0x41c64e6d)) >>>
-            0,
-        );
-        const positions: {
-          position: RoundPosition;
-          experience: PolicyExperience;
-        }[] = [];
-        let eligible = 0;
-        let lastExperience: PolicyExperience | undefined;
-        const result = playTrainingMatch({
+          : playsRoblox
+            ? ('roblox' as const)
+            : (opponents[
+                (generation + Math.floor(index / 2)) % opponents.length
+              ] ?? null);
+      for (const candidateTeam of ['A', 'B'] as const)
+        practice.push({
           seed,
           playerCount,
           candidateTeam,
-          candidate: DEFAULT_BOT_LEAD_WEIGHTS,
-          opponent: DEFAULT_BOT_LEAD_WEIGHTS,
           maxRounds: checkpoint.config.maxRounds,
-          candidateLead: (hand, trump, context) =>
-            choosePolicyLead(
-              leadBase,
-              hand,
-              trump,
-              context,
-              pick,
-              (experience) => {
-                leadExperiences.push(experience);
-                lastExperience = experience;
-              },
-            ),
-          candidatePlay: (hand, lead, trump, context) =>
-            choosePolicyPlay(
-              followBase,
-              hand,
-              lead,
-              trump,
-              context,
-              pick,
-              (experience) => {
-                followExperiences.push(experience);
-                lastExperience = experience;
-              },
-            ),
-          candidateDeclaration: (options, hand, level) =>
-            choosePolicyDeclaration(
-              followBase,
-              options,
-              hand,
-              level,
-              pick,
-              (experience) => followExperiences.push(experience),
-            ),
-          candidateBurial: (cards, size, trump) =>
-            choosePolicyBurial(
-              followBase,
-              cards,
-              size,
-              trump,
-              pick,
-              (experience) => followExperiences.push(experience),
-            ),
-          ...opponentPolicies(opponent),
-          onPosition: (position) => {
-            const seat = position.trick.nextSeat!;
-            if (seat % 2 !== (candidateTeam === 'A' ? 0 : 1)) return;
-            const experience = lastExperience;
-            lastExperience = undefined;
-            if (!experience || experience.options.length < 2) return;
-            const index = comparePick(++eligible);
-            if (positions.length < 8) positions.push({ position, experience });
-            else if (index < 8) positions[index] = { position, experience };
-          },
-          onRound: (settlement, { levels, attackingTeam }) => {
-            rounds.push({
-              leadExperiences,
-              followExperiences,
-              reward: roundReward(
-                levels,
-                settlement,
-                candidateTeam,
-                playerCount,
-                attackingTeam,
-              ),
-            });
-            leadExperiences = [];
-            followExperiences = [];
-          },
+          robloxRules: checkpoint.robloxRules === true,
+          counterfactualWeight: checkpoint.config.counterfactualWeight,
+          lead: leadBase,
+          follow: followBase,
+          opponent,
         });
-        for (const { position, experience } of checkpoint.config
-          .counterfactualWeight === 0
-          ? []
-          : positions) {
-          const counts = compareAlternatives(
-            position,
-            experience,
-            comparePick,
-            4,
-            continuation,
-          );
-          for (const key of [
-            'positions',
-            'rollouts',
-            'informativePairs',
-            'betterThanBaseline',
-          ] as const)
-            comparisons[key] += counts[key];
-        }
-        // Completed rounds provide valid local feedback even if a match hits its cap.
-        const returns = discountedReturns(rounds.map((r) => r.reward));
-        rounds.forEach((r, i) => pending.push({ ...r, reward: returns[i]! }));
-        completed += rounds.length;
-        decisions += rounds.reduce(
-          (n, r) => n + r.leadExperiences.length + r.followExperiences.length,
-          0,
-        );
-        results.push(result);
-        onGame?.('practice', result);
-      }
     }
+  }
+  for (const outcome of playPracticeMatches(practice)) {
+    for (const key of [
+      'positions',
+      'rollouts',
+      'informativePairs',
+      'betterThanBaseline',
+    ] as const)
+      comparisons[key] += outcome.comparisons[key];
+    const { rounds, result } = outcome;
+    // Completed rounds provide valid local feedback even if a match hits its cap.
+    const returns = discountedReturns(rounds.map((r) => r.reward));
+    rounds.forEach((r, i) => pending.push({ ...r, reward: returns[i]! }));
+    completed += rounds.length;
+    decisions += rounds.reduce(
+      (n, r) => n + r.leadExperiences.length + r.followExperiences.length,
+      0,
+    );
+    results.push(result);
+    onGame?.('practice', result);
   }
   onPhase?.('practice', performance.now() - practiceStarted, results.length);
   const updateStarted = performance.now();
@@ -923,35 +907,37 @@ export function trainPolicyGeneration(
   // Epoch counts are reported separately; this phase plays no matches.
   onPhase?.('update', performance.now() - updateStarted, 0);
   pending.length = 0;
+  // Whichever validation always runs supplies the behavior statistics.
+  const behaviorPhase =
+    checkpoint.robloxRules === true
+      ? 'validation-roblox'
+      : 'validation-baseline';
   function evaluate(
-    opponent: Pair | 'sharp' | null,
+    opponent: Pair | 'sharp' | 'roblox' | null,
     phase: string,
     confirmation = false,
   ): Evaluation {
     const started = performance.now();
-    const logitSpreads: number[] = [];
-    const record = (model: PolicyModel) => (e: PolicyExperience) => {
-      if (phase !== 'validation-baseline' || e.options.length < 2) return;
-      logitSpreads.push(learnedLogitSpread(model, e.options));
-      const baseline = e.options.findIndex((o) => o.prior > 0);
-      if (baseline < 0) return;
-      evaluationBehavior.choices++;
-      if (e.chosen !== baseline) evaluationBehavior.differentFromBaseline++;
-    };
-    const evaluatedPolicy = learnedBotPolicy(leadLearner, followLearner, {
-      lead: record(leadLearner),
-      follow: record(followLearner),
-    });
-    const matches: SelfPlayResult[] = [];
+    const specs: EvaluationMatch[] = [];
     for (const playerCount of checkpoint.config.playerCounts) {
-      const seedCount = phase.includes('champion')
-        ? checkpoint.config.validationSeeds >= 128
-          ? Math.max(
-              checkpoint.config.validationSeeds,
-              PROMOTION_CHAMPION_SEEDS,
-            )
-          : checkpoint.config.validationSeeds
-        : checkpoint.config.validationSeeds;
+      // The Roblox re-test runs on twice as many fresh deals: a candidate is
+      // only re-tested after a lucky first score, so a real but small edge
+      // (about 55%) needs the larger sample to show above the noise.
+      // A Roblox run plays its champion every generation (for rollback), so
+      // that screen uses the usual deals; the promotion re-test stays large.
+      const seedCount =
+        phase === 'confirmation-roblox'
+          ? checkpoint.config.validationSeeds * ROBLOX_CONFIRMATION_FACTOR
+          : checkpoint.robloxRules === true && phase === 'validation-champion'
+            ? checkpoint.config.validationSeeds
+            : phase.includes('champion')
+              ? checkpoint.config.validationSeeds >= 128
+                ? Math.max(
+                    checkpoint.config.validationSeeds,
+                    PROMOTION_CHAMPION_SEEDS,
+                  )
+                : checkpoint.config.validationSeeds
+              : checkpoint.config.validationSeeds;
       for (const baseSeed of generationSeeds(
         checkpoint.config,
         generation,
@@ -959,32 +945,34 @@ export function trainPolicyGeneration(
         seedCount,
       )) {
         const seed = confirmation ? (baseSeed + 1000000000) >>> 0 : baseSeed;
-        for (const candidateTeam of ['A', 'B'] as const) {
-          const result = playTrainingMatch({
+        for (const candidateTeam of ['A', 'B'] as const)
+          specs.push({
             seed,
             playerCount,
             candidateTeam,
-            candidate: DEFAULT_BOT_LEAD_WEIGHTS,
-            opponent: DEFAULT_BOT_LEAD_WEIGHTS,
             maxRounds: checkpoint.config.maxRounds,
-            candidateLead: (hand, trump, context) =>
-              evaluatedPolicy.lead(hand, trump, context, []),
-            candidatePlay: evaluatedPolicy.follow,
-            candidateDeclaration: evaluatedPolicy.declare,
-            candidateBurial: evaluatedPolicy.bury,
-            ...opponentPolicies(opponent),
+            robloxRules: checkpoint.robloxRules === true,
+            lead: leadLearner,
+            follow: followLearner,
+            opponent,
+            recordBehavior: phase === behaviorPhase,
           });
-          matches.push(result);
-          onGame?.(phase, result);
-        }
       }
+    }
+    const outcomes = playEvaluationMatches(specs);
+    const matches = outcomes.map((outcome) => outcome.result);
+    const logitSpreads = outcomes.flatMap((outcome) => outcome.logitSpreads);
+    for (const outcome of outcomes) {
+      evaluationBehavior.choices += outcome.choices;
+      evaluationBehavior.differentFromBaseline += outcome.differentFromBaseline;
+      onGame?.(phase, outcome.result);
     }
     const evaluation = summarizePaired(
       matches,
       generation * 7919 + (confirmation ? 17 : 0),
       phase === 'validation-champion' && !confirmation,
     );
-    if (phase === 'validation-baseline') {
+    if (phase === behaviorPhase) {
       const sorted = [...logitSpreads].sort((a, b) => a - b);
       evaluationLogits.meanSpread = logitSpreads.length
         ? logitSpreads.reduce((sum, value) => sum + value, 0) /
@@ -998,27 +986,48 @@ export function trainPolicyGeneration(
     onPhase?.(phase, performance.now() - started, matches.length);
     return evaluation;
   }
-  const vsBaseline = evaluate(null, 'validation-baseline');
+  // A Roblox-rules run plays the Roblox bots first. Baseline and Sharp can only
+  // refuse a promotion, so they wait until this score could earn one.
+  const robloxFirst =
+    checkpoint.robloxRules === true
+      ? evaluate('roblox', 'validation-roblox')
+      : null;
+  const robloxPromising = !robloxFirst || policyPasses(robloxFirst);
+  const vsBaseline = robloxPromising
+    ? evaluate(null, 'validation-baseline')
+    : summarize([]);
   const vsChampion = champion
     ? evaluate(champion, 'validation-champion')
     : vsBaseline;
   // The archive gate can only refuse a promotion the earlier gates already
   // refused, so a failed baseline or champion gate skips those matches.
   const gatesPassed =
-    completed > 0 && policyPasses(vsBaseline) && policyPasses(vsChampion);
+    robloxPromising &&
+    completed > 0 &&
+    policyPasses(vsBaseline) &&
+    policyPasses(vsChampion);
   // Held out: beating Sharp cannot come from having learned this pool's habits,
   // because practice never plays it. Measured only once the cheaper gates pass,
   // so a failing generation pays nothing for it.
   const sharpGate = checkpoint.sharpGate ?? true;
   const vsSharp = gatesPassed ? evaluate('sharp', 'validation-sharp') : null;
   const sharpPassed = !vsSharp || !sharpGate || policyPasses(vsSharp);
+  const vsRoblox =
+    robloxFirst ??
+    (gatesPassed && sharpPassed
+      ? evaluate('roblox', 'validation-roblox')
+      : null);
+  const robloxPassed = !vsRoblox || policyPasses(vsRoblox);
   const archived =
-    gatesPassed && sharpPassed
+    gatesPassed && sharpPassed && robloxPassed
       ? archive[(generation - 1) % Math.max(1, archive.length)]
       : undefined;
   const vsArchive = archived ? evaluate(archived, 'validation-archive') : null;
   const screened =
-    gatesPassed && sharpPassed && (!vsArchive || policyPasses(vsArchive));
+    gatesPassed &&
+    sharpPassed &&
+    robloxPassed &&
+    (!vsArchive || policyPasses(vsArchive));
   const confirmation = screened
     ? {
         baseline: evaluate(null, 'confirmation-baseline', true),
@@ -1026,13 +1035,15 @@ export function trainPolicyGeneration(
           ? evaluate(champion, 'confirmation-champion', true)
           : null,
         sharp: sharpGate ? evaluate('sharp', 'confirmation-sharp', true) : null,
+        roblox: evaluate('roblox', 'confirmation-roblox', true),
       }
     : null;
   const promoted =
     !!confirmation &&
     policyPasses(confirmation.baseline) &&
     (!confirmation.champion || policyPasses(confirmation.champion)) &&
-    (!confirmation.sharp || policyPasses(confirmation.sharp));
+    (!confirmation.sharp || policyPasses(confirmation.sharp)) &&
+    policyPasses(confirmation.roblox);
   // Keep the exact evaluated prior. Changing it after KL validation silently
   // changes the saved policy and bypasses the update trust limit.
   const nextLeadLearner = parsePolicy(leadLearner);
@@ -1091,6 +1102,17 @@ export function trainPolicyGeneration(
     leadOptimizer: leadUpdate.optimizer,
     followOptimizer: followUpdate.optimizer,
   });
+  const robloxGuard =
+    checkpoint.robloxRules === true && !champion && !promoted && vsRoblox
+      ? resolveRobloxGuard({
+          guard: checkpoint.robloxGuard,
+          winRate: vsRoblox.wins / vsRoblox.games,
+          generation,
+          evaluated: evaluatedPair,
+        })
+      : null;
+  const returnedToBest = robloxGuard?.returnTo ?? null;
+  const streakAfterGuard = returnedToBest ? 0 : learnerState.nonPromotionStreak;
   onPhase?.(
     'generation',
     performance.now() - generationStarted,
@@ -1105,21 +1127,28 @@ export function trainPolicyGeneration(
   const models = resolveGenerationModels({
     promoted,
     evaluated: evaluatedPair,
-    learner: { lead: learnerState.lead, follow: learnerState.follow },
+    learner: returnedToBest ?? {
+      lead: learnerState.lead,
+      follow: learnerState.follow,
+    },
     champion,
   });
   return {
     ...checkpoint,
+    ...(robloxGuard ? { robloxGuard: robloxGuard.guard } : {}),
+    ...(checkpoint.robloxRules === true ? { robloxChaodi: true } : {}),
     generation,
-    nonPromotionStreak: learnerState.nonPromotionStreak,
+    nonPromotionStreak: streakAfterGuard,
     generationsSincePromotion,
     rollbackCooldown,
     championMarginSamples:
       promoted || learnerState.learnerReset ? [] : championMarginSamples,
     championLevelMarginSamples:
       promoted || learnerState.learnerReset ? [] : championLevelMarginSamples,
-    leadOptimizer: learnerState.leadOptimizer,
-    followOptimizer: learnerState.followOptimizer,
+    leadOptimizer: returnedToBest ? newOptimizer() : learnerState.leadOptimizer,
+    followOptimizer: returnedToBest
+      ? newOptimizer()
+      : learnerState.followOptimizer,
     policyArchive:
       promoted && champion ? retainArchive(archive, champion) : archive,
     learner: models.learner.lead,
@@ -1149,11 +1178,26 @@ export function trainPolicyGeneration(
         vsBaseline,
         vsArchive,
         vsSharp,
+        vsRoblox,
         promoted,
         learnerReset: preflightRollback || learnerState.learnerReset,
         rollbackCooldown,
-        nonPromotionStreak: learnerState.nonPromotionStreak,
+        nonPromotionStreak: streakAfterGuard,
         generationsSincePromotion,
+        ...(robloxGuard
+          ? {
+              robloxGuard: {
+                recentWinRate:
+                  robloxGuard.guard.recent.length === ROBLOX_GUARD_WINDOW
+                    ? robloxGuard.guard.recent.reduce((a, b) => a + b, 0) /
+                      ROBLOX_GUARD_WINDOW
+                    : null,
+                bestWinRate: robloxGuard.guard.best?.winRate ?? null,
+                bestGeneration: robloxGuard.guard.best?.generation ?? null,
+                returnedToBest: returnedToBest !== null,
+              },
+            }
+          : {}),
         ...(championRegression ? { championRegression } : {}),
         ...(confirmation
           ? {
@@ -1161,6 +1205,7 @@ export function trainPolicyGeneration(
                 baseline: confirmation.baseline,
                 champion: confirmation.champion,
                 sharp: confirmation.sharp,
+                roblox: confirmation.roblox,
               },
             }
           : {}),

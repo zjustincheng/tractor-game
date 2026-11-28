@@ -12,6 +12,9 @@ import {
   effectivePower,
   teamAt,
 } from '@tractor/rules';
+import { robloxBurial } from './roblox-bot.js';
+import { chooseRobloxChaodi } from './roblox-rules.js';
+import type { ChaodiCall } from './roblox-rules.js';
 import type {
   BotLeadContext,
   BotPlayContext,
@@ -20,14 +23,31 @@ import type {
   Declaration,
   Trump,
 } from '@tractor/rules';
+import {
+  CONTESTED_TRICK_POINTS,
+  feedGuard,
+  followGuard,
+  followKillers,
+  killLeadGuard,
+  leadKillers,
+  usesKillInputs,
+  isHighTrumpSingle,
+  isSidePairWithoutAce,
+  isSideAce,
+  isSmallProbe,
+  leadGuard,
+  summarizeFollows,
+} from './play-style.js';
 
 export type LeadPolicy = (
   hand: readonly Card[],
   trump: Trump,
   context: BotLeadContext,
 ) => string[];
-export const POLICY_VERSION = 'contextual-leads-v11-tactical-context';
-export const INPUTS = 30;
+export const POLICY_VERSION = 'contextual-leads-v12-play-style';
+export const INPUTS = 37;
+/** Models with fewer inputs are earlier champions; they keep their old play. */
+const STYLE_INPUTS = 33;
 export const HIDDEN = 16;
 /**
  * L2 norm of one generation's parameter update. Constant, so the policy keeps
@@ -50,6 +70,8 @@ export const BASELINE_PRIOR = 0.35;
  * replacing it. Greedy evaluation is unaffected: argmax ignores temperature.
  */
 export const EXPLORATION_TEMPERATURE = 0.15;
+/** Same strength as the ace guard: a nudge beside the outcome signal. */
+const STYLE_TEACHER_WEIGHT = 0.05;
 export interface PolicyModel {
   input: number[][];
   bias: number[];
@@ -110,7 +132,7 @@ export function parsePolicy(value: unknown): PolicyModel {
     !model ||
     !Array.isArray(model.input) ||
     model.input.length !== HIDDEN ||
-    ![22, INPUTS].some((size) =>
+    ![22, 30, 33, INPUTS].some((size) =>
       model.input.every((row) => vector(row, size)),
     ) ||
     !vector(model.bias, HIDDEN) ||
@@ -244,6 +266,20 @@ export function leadOptions(
           component.highestPower ===
             Math.max(...suitCards.map((c) => effectivePower(c, trump))),
       ),
+      Number(isHighTrumpSingle(component.cards, trump)),
+      Number(
+        isSidePairWithoutAce(component.cards, trump) &&
+          hand.some(
+            (card) => card.kind === 'suited' && isSideAce([card], trump),
+          ),
+      ),
+      Number(isSmallProbe(component.cards, trump)),
+      ...killFeatures(
+        context.seat === undefined
+          ? { opponent: false, partner: false }
+          : leadKillers(context.knownVoids, context.seat, component.category),
+        component.cards.reduce((n, card) => n + cardPoints(card), 0),
+      ),
     ];
     return {
       cardIds: [...ids],
@@ -254,6 +290,20 @@ export function leadOptions(
           : 0,
     };
   });
+}
+
+/** Inputs 33-36: an opponent or only a partner can trump this suit, and the
+ * points that would be handed to them. */
+function killFeatures(
+  killers: { opponent: boolean; partner: boolean },
+  points: number,
+): number[] {
+  return [
+    Number(killers.opponent),
+    (Number(killers.opponent) * points) / 30,
+    Number(killers.partner),
+    (Number(killers.partner) * points) / 30,
+  ];
 }
 
 function hidden(model: PolicyModel, features: number[]): number[] {
@@ -338,12 +388,33 @@ export function choosePolicyLead(
       }
     }
   }
+  const styleGuard =
+    model.input[0]!.length >= STYLE_INPUTS
+      ? leadGuard(
+          hand,
+          trump,
+          options[chosen]!.cardIds,
+          options,
+          context,
+          probabilities,
+        )
+      : -1;
+  if (styleGuard >= 0) chosen = styleGuard;
+  const killGuard = usesKillInputs(model)
+    ? killLeadGuard(hand, trump, chosen, options, context, probabilities)
+    : -1;
+  if (killGuard >= 0) chosen = killGuard;
+  const guard = killGuard >= 0 ? killGuard : styleGuard;
   const teacherIndex = options.findIndex((option) => option.prior > 0);
   record?.({
     options,
     chosen,
     temperature,
-    ...(context.beliefSearch && teacherIndex >= 0 ? { teacherIndex } : {}),
+    ...(guard >= 0
+      ? { teacherIndex: guard, teacherWeight: STYLE_TEACHER_WEIGHT }
+      : context.beliefSearch && teacherIndex >= 0
+        ? { teacherIndex }
+        : {}),
   });
   return options[chosen]!.cardIds;
 }
@@ -376,7 +447,7 @@ export function playOptions(
   const key = (ids: string[]) => [...ids].sort().join('|');
   const unique = new Map(candidates.map((ids) => [key(ids), ids]));
   const ledCategory = lead[0]!.category;
-  return [...unique.values()].map((ids) => {
+  const result: LeadOption[] = [...unique.values()].map((ids) => {
     const cards = hand.filter((card) => ids.includes(card.id));
     const legal = validateFollow(hand, cards, lead, trump);
     const matchesLead = legal.legal && legal.matchesLead;
@@ -409,7 +480,9 @@ export function playOptions(
         Number(cards.every((card) => category(card, trump) !== ledCategory)),
         Number(
           matchesLead &&
-            winningComponents(cards, lead, context.winning, trump) !== null &&
+            winningComponents(cards, lead, context.winning, trump, {
+              largestPatternWins: context.largestPatternWins === true,
+            }) !== null &&
             (context.trickPoints ?? 0) > 0 &&
             (context.opponentsRemaining ?? Number(!context.lastToPlay)) > 0 &&
             teamAt(context.seat) !== teamAt(context.winnerSeat),
@@ -429,7 +502,9 @@ export function playOptions(
           )) / 100,
         Number(
           matchesLead &&
-            winningComponents(cards, lead, context.winning, trump) !== null,
+            winningComponents(cards, lead, context.winning, trump, {
+              largestPatternWins: context.largestPatternWins === true,
+            }) !== null,
         ),
         (context.opponentsRemaining ?? Number(!context.lastToPlay)) / 5,
         Number(
@@ -442,7 +517,9 @@ export function playOptions(
         ),
         (Number(
           matchesLead &&
-            winningComponents(cards, lead, context.winning, trump) !== null,
+            winningComponents(cards, lead, context.winning, trump, {
+              largestPatternWins: context.largestPatternWins === true,
+            }) !== null,
         ) *
           (context.trickPoints ?? 0)) /
           100,
@@ -463,6 +540,52 @@ export function playOptions(
       prior: key(ids) === key(baseline) ? BASELINE_PRIOR : 0,
     };
   });
+  // Inputs that compare an option with the other legal options.
+  const summaries = summarizeFollows(hand, lead, trump, context, result);
+  const topOpponentPower = Math.max(
+    ...context.winning.map((component) => component.highestPower),
+    0,
+  );
+  const strongestPlain = Math.max(
+    ...summaries.filter((s) => s.wins && !s.joker).map((s) => s.power),
+    -Infinity,
+  );
+  const partnerWinning = teamAt(context.seat) === teamAt(context.winnerSeat);
+  const hasPlainOption = summaries.some((s) => !s.big);
+  for (const [index, summary] of summaries.entries()) {
+    const cheaperWinner = summaries.some((s) => s.wins && !s.big);
+    const highest = Math.max(
+      ...summary.cards.map((card) => effectivePower(card, trump)),
+    );
+    result[index]!.features.push(
+      Number(
+        summary.big &&
+          hasPlainOption &&
+          (partnerWinning ||
+            !summary.wins ||
+            cheaperWinner ||
+            (context.trickPoints ?? 0) < CONTESTED_TRICK_POINTS),
+      ),
+      summary.wins ? (highest - topOpponentPower) / 15 : 0,
+      Number(
+        summary.wins && !summary.joker && summary.power === strongestPlain,
+      ),
+    );
+  }
+  const killers =
+    ledCategory === 'trump'
+      ? { opponent: false, partner: false }
+      : followKillers(context, ledCategory);
+  for (const option of result)
+    option.features.push(
+      ...killFeatures(
+        killers,
+        hand
+          .filter((card) => option.cardIds.includes(card.id))
+          .reduce((sum, card) => sum + cardPoints(card), 0),
+      ),
+    );
+  return result;
 }
 
 export function choosePolicyPlay(
@@ -509,12 +632,31 @@ export function choosePolicyPlay(
         )
       : -1;
   if (aceProtection >= 0) chosen = aceProtection;
+  const styleGuard =
+    model.input[0]!.length >= STYLE_INPUTS
+      ? followGuard(
+          context,
+          chosen,
+          summarizeFollows(hand, lead, trump, context, options),
+          probabilities,
+        )
+      : -1;
+  if (styleGuard >= 0) chosen = styleGuard;
+  const killGuard = usesKillInputs(model)
+    ? feedGuard(hand, lead, trump, context, chosen, options, probabilities)
+    : -1;
+  if (killGuard >= 0) chosen = killGuard;
+  const guard = killGuard >= 0 ? killGuard : styleGuard;
+  const teacher = guard >= 0 ? guard : aceProtection;
   record?.({
     options,
     chosen,
     temperature,
-    ...(aceProtection >= 0
-      ? { teacherIndex: aceProtection, teacherWeight: 0.05 }
+    ...(teacher >= 0
+      ? {
+          teacherIndex: teacher,
+          teacherWeight: guard >= 0 ? STYLE_TEACHER_WEIGHT : 0.05,
+        }
       : {}),
   });
   return options[chosen]!.cardIds;
@@ -589,6 +731,73 @@ export function choosePolicyDeclaration(
   return choices[chosen]!;
 }
 
+/** Burials offered under the Roblox rules. All of them keep trump and aim to
+ * shorten suits; the Roblox bot's own choice comes first and is the baseline. */
+export function robloxBurialChoices(
+  cards: readonly Card[],
+  size: number,
+  trump: Trump,
+): string[][] {
+  const baseline = robloxBurial(cards, size, trump);
+  const order = robloxBurial(cards, cards.length, trump);
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  // Empty the shortest suits outright, then fall back to the Roblox order.
+  const suits = new Map<string, string[]>();
+  for (const id of order) {
+    const group = category(byId.get(id)!, trump);
+    if (group !== 'trump') suits.set(group, [...(suits.get(group) ?? []), id]);
+  }
+  const voiding: string[] = [];
+  for (const suit of [...suits.values()].sort((a, b) => a.length - b.length))
+    if (voiding.length + suit.length <= size) voiding.push(...suit);
+  for (const id of order)
+    if (voiding.length < size && !voiding.includes(id)) voiding.push(id);
+  // The Roblox order, but point cards go only when nothing else is left.
+  const savingPoints = [...order]
+    .sort(
+      (a, b) =>
+        Number(category(byId.get(a)!, trump) === 'trump') -
+          Number(category(byId.get(b)!, trump) === 'trump') ||
+        Number(cardPoints(byId.get(a)!) > 0) -
+          Number(cardPoints(byId.get(b)!) > 0),
+    )
+    .slice(0, size);
+  return [baseline, voiding, savingPoints];
+}
+/** What a Roblox burial leaves behind, in the slots burial otherwise zeroes. */
+function robloxBurialShape(
+  cards: readonly Card[],
+  selected: readonly Card[],
+  trump: Trump,
+): number[] {
+  const kept = cards.filter((card) => !selected.includes(card));
+  const lengths = (from: readonly Card[]) => {
+    const counts = new Map<string, number>();
+    for (const card of from) {
+      const group = category(card, trump);
+      if (group !== 'trump') counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const before = lengths(cards);
+  const after = lengths(kept);
+  const identities = (from: readonly Card[]) => {
+    const counts = new Map<string, number>();
+    for (const card of from)
+      counts.set(cardIdentity(card), (counts.get(cardIdentity(card)) ?? 0) + 1);
+    return counts;
+  };
+  const remaining = identities(kept);
+  const brokenPairs = [...identities(cards)].filter(
+    ([identity, count]) => count >= 2 && (remaining.get(identity) ?? 0) === 1,
+  ).length;
+  return [
+    (before.size - after.size) / 4,
+    brokenPairs / Math.max(1, selected.length),
+    after.size ? Math.min(...after.values()) / 13 : 0,
+  ];
+}
+
 export function choosePolicyBurial(
   model: PolicyModel,
   cards: readonly Card[],
@@ -596,7 +805,55 @@ export function choosePolicyBurial(
   trump: Trump,
   pick?: (max: number) => number,
   record?: (experience: PolicyExperience) => void,
+  robloxRules = false,
 ): string[] {
+  if (robloxRules) {
+    const key = (ids: readonly string[]) => [...ids].sort().join('|');
+    const choices = robloxBurialChoices(cards, size, trump);
+    // Keep the first of any burials with the same cards, as the game does.
+    const seen = new Set<string>();
+    const distinct = choices.filter((ids) => {
+      const id = key(ids);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    const options = distinct.map((ids, index) => {
+      const selected = cards.filter((card) => ids.includes(card.id));
+      return {
+        cardIds: ids,
+        prior: index === 0 ? BASELINE_PRIOR : 0,
+        features: [
+          0,
+          cards.length / 30,
+          Number(selected.some((card) => category(card, trump) === 'trump')),
+          selected.reduce((sum, card) => sum + cardPoints(card), 0) / 50,
+          selected.reduce((sum, card) => sum + effectivePower(card, trump), 0) /
+            100,
+          selected.filter((card) => card.kind === 'joker').length / 2,
+          Number(selected.some((card) => card.kind === 'joker')),
+          ...robloxBurialShape(cards, selected, trump),
+          ...Array<number>(13).fill(0),
+        ],
+      };
+    });
+    const temperature = pick ? EXPLORATION_TEMPERATURE : 1;
+    const probabilities = policyProbabilities(model, options, temperature);
+    let chosen = probabilities.indexOf(Math.max(...probabilities));
+    if (pick) {
+      const draw = pick(0x100000000) / 0x100000000;
+      let sum = 0;
+      for (let index = 0; index < probabilities.length; index++) {
+        sum += probabilities[index]!;
+        if (draw < sum) {
+          chosen = index;
+          break;
+        }
+      }
+    }
+    record?.({ options, chosen, temperature });
+    return options[chosen]!.cardIds;
+  }
   const baseline = chooseBotBurial(cards, size, trump);
   const pointSaving = cards
     .slice()
@@ -670,6 +927,77 @@ export function choosePolicyBurial(
   }
   record?.({ options, chosen, temperature });
   return options[chosen]!.cardIds;
+}
+
+/**
+ * Options for a Roblox Chao Di decision: each legal call, then passing. The
+ * game's own rule (chooseRobloxChaodi) is the baseline the policy starts from.
+ * Mirrored by Trained.chaodiOptions in roblox/src/server/TrainedBots.luau.
+ */
+export function chaodiPolicyOptions(
+  calls: readonly ChaodiCall[],
+  hand: readonly Card[],
+  trump: Trump,
+  sameTeamAsHolder: boolean,
+): LeadOption[] {
+  const heuristic = chooseRobloxChaodi(calls, hand, trump, sameTeamAsHolder);
+  const trumps = (suit: Trump['suit']) =>
+    hand.filter(
+      (card) => category(card, { level: trump.level, suit }) === 'trump',
+    ).length;
+  const now = trumps(trump.suit);
+  const options: LeadOption[] = calls.map((call, index) => {
+    const after = trumps(call.suit);
+    const features = Array<number>(INPUTS).fill(0);
+    features[1] = hand.length / 30;
+    features[2] = Number(call.joker !== undefined);
+    features[3] = call.count / 5;
+    features[4] = after / Math.max(1, hand.length);
+    features[5] = (after - now) / 10;
+    features[6] = Number(sameTeamAsHolder);
+    features[7] = Number(call.joker === 'big');
+    return {
+      cardIds: [...call.cardIds],
+      prior: heuristic === index ? BASELINE_PRIOR : 0,
+      features,
+    };
+  });
+  options.push({
+    cardIds: [],
+    prior: heuristic === null ? BASELINE_PRIOR : 0,
+    features: Array<number>(INPUTS).fill(0),
+  });
+  return options;
+}
+
+/** A learned Chao Di decision: the index of the call to make, or null to pass. */
+export function choosePolicyChaodi(
+  model: PolicyModel,
+  calls: readonly ChaodiCall[],
+  hand: readonly Card[],
+  trump: Trump,
+  sameTeamAsHolder: boolean,
+  pick?: (max: number) => number,
+  record?: (experience: PolicyExperience) => void,
+): number | null {
+  if (!calls.length) return null;
+  const options = chaodiPolicyOptions(calls, hand, trump, sameTeamAsHolder);
+  const temperature = pick ? EXPLORATION_TEMPERATURE : 1;
+  const probabilities = policyProbabilities(model, options, temperature);
+  let chosen = probabilities.indexOf(Math.max(...probabilities));
+  if (pick) {
+    const draw = pick(0x100000000) / 0x100000000;
+    let sum = 0;
+    for (let index = 0; index < probabilities.length; index++) {
+      sum += probabilities[index]!;
+      if (draw < sum) {
+        chosen = index;
+        break;
+      }
+    }
+  }
+  record?.({ options, chosen, temperature });
+  return chosen < calls.length ? chosen : null;
 }
 
 export function emptyGradient(): PolicyModel {

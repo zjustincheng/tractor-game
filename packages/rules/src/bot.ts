@@ -26,6 +26,12 @@ export interface BotPlayContext {
   winning: readonly Component[];
   lastToPlay: boolean;
   dealerSeat?: number;
+  /** Roblox (D16): throws are won or lost on their largest piece. */
+  largestPatternWins?: boolean;
+  /** Public: seats that showed out of a category in earlier tricks. */
+  knownVoids?: readonly { seat: number; category: string }[];
+  /** Public: seats still to play in this trick, excluding this seat. */
+  seatsToPlay?: readonly number[];
 }
 
 export interface BotLeadContext {
@@ -539,6 +545,7 @@ function tacticalFollow(
   } else {
     const winning = matchComponents(pool, lead, trump, {
       mustBeat: context.winning,
+      ...(context.largestPatternWins ? { largestPatternWins: true } : {}),
     });
     if (winning) candidates.push(winning.flatMap((item) => [...item.cards]));
   }
@@ -552,7 +559,9 @@ function tacticalFollow(
     const wins =
       follow.legal &&
       follow.matchesLead &&
-      winningComponents(cards, lead, context.winning, trump) !== null;
+      winningComponents(cards, lead, context.winning, trump, {
+        largestPatternWins: context.largestPatternWins === true,
+      }) !== null;
     const points = cards.reduce((sum, card) => sum + cardPoints(card), 0);
     const strength = cards.reduce(
       (sum, card) =>

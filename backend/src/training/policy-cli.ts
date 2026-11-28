@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
+import { availableParallelism } from 'node:os';
 import { parseConfig } from './optimizer.js';
 import {
   assertEvaluationSize,
@@ -17,6 +18,10 @@ import {
 } from './policy-training.js';
 
 function main(): void {
+  // Evaluation games run on worker threads; TRAINING_WORKERS=1 plays serially.
+  process.env.TRAINING_WORKERS ??= String(
+    Math.max(1, availableParallelism() - 1),
+  );
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
     console.log(
@@ -35,6 +40,7 @@ function main(): void {
     '--counterfactual-weight',
     '--players',
     '--sharp-gate',
+    '--rules',
     '--seed',
     '--max-rounds',
     '--resume',
@@ -58,6 +64,9 @@ function main(): void {
       'Resume keeps the saved deal stream and round cap; omit --seed and --max-rounds',
     );
   const sharpGateOption = options.get('--sharp-gate');
+  const rulesOption = options.get('--rules');
+  if (rulesOption && !['website', 'roblox'].includes(rulesOption))
+    throw new Error('--rules takes website or roblox');
   if (sharpGateOption && !['on', 'off'].includes(sharpGateOption))
     throw new Error('--sharp-gate takes on or off');
   const rawCheckpoint = resume
@@ -144,6 +153,8 @@ function main(): void {
   }
   if (sharpGateOption)
     checkpoint = { ...checkpoint, sharpGate: sharpGateOption === 'on' };
+  if (rulesOption)
+    checkpoint = { ...checkpoint, robloxRules: rulesOption === 'roblox' };
   if (resume)
     console.log(
       'Resume keeps learner weights; older policies must pass the new evaluation before becoming champion.',
@@ -199,7 +210,7 @@ function main(): void {
     save();
     const report = checkpoint.reports.at(-1)!;
     console.log(
-      `Generation ${checkpoint.generation}: learned from ${report.decisions} sampled decisions across ${report.learningRounds} rounds (${report.alternativeChoices} alternatives); baseline ${report.vsBaseline.wins}/${report.vsBaseline.games}, champion ${report.vsChampion.wins}/${report.vsChampion.games}; ${report.promoted ? 'champion promoted' : 'learner saved; champion unchanged'}`,
+      `Generation ${checkpoint.generation}: learned from ${report.decisions} sampled decisions across ${report.learningRounds} rounds (${report.alternativeChoices} alternatives); ${report.vsBaseline.games ? `baseline ${report.vsBaseline.wins}/${report.vsBaseline.games}, champion ${report.vsChampion.wins}/${report.vsChampion.games}` : 'baseline and Sharp skipped'}; ${report.promoted ? 'champion promoted' : 'learner saved; champion unchanged'}`,
     );
     if (report.generationsSincePromotion)
       console.log(
@@ -212,6 +223,12 @@ function main(): void {
     if (report.learnerReset)
       console.log(
         `Learner reset to champion after pooled level-margin evidence showed a material regression; Adam moments reset`,
+      );
+    if (report.robloxGuard)
+      console.log(
+        report.robloxGuard.returnedToBest
+          ? `Roblox guard: learner returned to generation ${report.robloxGuard.bestGeneration} after a sustained drop; Adam moments reset`
+          : `Roblox guard: recent ${report.robloxGuard.recentWinRate?.toFixed(3) ?? 'filling'}, best ${report.robloxGuard.bestWinRate?.toFixed(3) ?? 'none'} at generation ${report.robloxGuard.bestGeneration ?? 'none'}`,
       );
     if (report.rollbackCooldown)
       console.log(
@@ -280,6 +297,12 @@ function main(): void {
           `p90 ${report.evaluationLogits.p90Spread.toFixed(3)}, ` +
           `baseline prior ${report.evaluationLogits.baselinePrior.toFixed(3)}`,
       );
+    if (report.vsRoblox)
+      console.log(
+        `Roblox bots: ${report.vsRoblox.wins}/${report.vsRoblox.games}, ` +
+          `levels ${report.vsRoblox.levelMarginMean?.toFixed(2) ?? 'n/a'} ` +
+          `[${report.vsRoblox.levelMarginLow?.toFixed(2) ?? 'n/a'}, ${report.vsRoblox.levelMarginHigh?.toFixed(2) ?? 'n/a'}]`,
+      );
     if (report.vsSharp)
       console.log(
         `Held-out live Sharp: ${report.vsSharp.wins}/${report.vsSharp.games}, ` +
@@ -293,6 +316,11 @@ function main(): void {
           `champion ${report.confirmation.champion ? `${report.confirmation.champion.wins}/${report.confirmation.champion.games}` : 'n/a'}` +
           (report.confirmation.sharp
             ? `, live Sharp ${report.confirmation.sharp.wins}/${report.confirmation.sharp.games}`
+            : '') +
+          (report.confirmation.roblox
+            ? `, Roblox bots ${report.confirmation.roblox.wins}/${report.confirmation.roblox.games}` +
+              ` (levels ${report.confirmation.roblox.levelMarginMean?.toFixed(2) ?? 'n/a'}` +
+              ` [${report.confirmation.roblox.levelMarginLow?.toFixed(2) ?? 'n/a'}, ${report.confirmation.roblox.levelMarginHigh?.toFixed(2) ?? 'n/a'}])`
             : ''),
       );
   }

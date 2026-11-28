@@ -27,9 +27,16 @@ import type {
   PlayerCount,
   RoundSettlement,
   Team,
+  TrickState,
   Trump,
 } from '@tractor/rules';
 import { legalDeclarations } from '../bot-match.js';
+import {
+  chooseRobloxChaodi,
+  playRobloxChaodi,
+  robloxJokerPairs,
+} from './roblox-rules.js';
+import type { ChaodiCall } from './roblox-rules.js';
 import type { LeadPolicy, PlayPolicy } from './learned-policy.js';
 import type { RoundPosition } from './counterfactual.js';
 
@@ -81,6 +88,8 @@ export function playTrainingMatch(options: {
   candidate: BotLeadWeights;
   opponent: BotLeadWeights;
   maxRounds: number;
+  /** Also allow the Roblox game's joker-pair no-trump calls. */
+  robloxRules?: boolean;
   candidatePolicy?: BotPolicy;
   opponentPolicy?: BotPolicy;
   candidateLead?: LeadPolicy;
@@ -103,6 +112,13 @@ export function playTrainingMatch(options: {
   opponentBurial?: NonNullable<
     Parameters<typeof playTrainingMatch>[0]['candidateBurial']
   >;
+  /** Overrides every seat's Chao Di choice (tests); the Roblox heuristic otherwise. */
+  chaodiDecision?: Parameters<typeof playRobloxChaodi>[1];
+  /** Per-team Chao Di choices; the Roblox heuristic when absent. */
+  candidateChaodi?: NonNullable<BotPolicy['chaodi']>;
+  opponentChaodi?: NonNullable<BotPolicy['chaodi']>;
+  /** Told about every Chao Di call (Roblox rules only). */
+  onChaodi?: (call: ChaodiCall) => void;
   onRound?: (
     settlement: RoundSettlement,
     context: { levels: MatchState['levels']; attackingTeam: Team },
@@ -140,9 +156,12 @@ export function playTrainingMatch(options: {
       for (let seat = 0; seat < options.playerCount; seat++) {
         const hand = state.hands[seat]!.slice(0, dealt);
         const ids = new Set(hand.map((card) => card.id));
-        const declarationOptions = legalDeclarations(state, seat).filter(
-          (option) => option.cardIds.every((id) => ids.has(id)),
-        );
+        const declarationOptions = [
+          ...legalDeclarations(state, seat).filter((option) =>
+            option.cardIds.every((id) => ids.has(id)),
+          ),
+          ...(options.robloxRules ? robloxJokerPairs(state, seat, hand) : []),
+        ];
         const declarationPolicy =
           teamAt(seat) === options.candidateTeam
             ? (options.candidatePolicy?.declare ?? options.candidateDeclaration)
@@ -190,7 +209,35 @@ export function playTrainingMatch(options: {
     const exchanged = exchangeKitty(state, buried);
     if (!exchanged.ok) throw new Error(exchanged.message);
     state = exchanged.state;
-    let trick = state.trick!;
+    // Roblox: after burial anyone may Chao Di (overturn trump, take and
+    // re-bury the kitty) before the dealer leads.
+    if (options.robloxRules)
+      state = playRobloxChaodi(
+        state,
+        options.chaodiDecision ??
+          ((seat, calls, hand, trump, sameTeam) =>
+            (
+              (teamAt(seat) === options.candidateTeam
+                ? (options.candidatePolicy?.chaodi ?? options.candidateChaodi)
+                : (options.opponentPolicy?.chaodi ?? options.opponentChaodi)) ??
+              chooseRobloxChaodi
+            )(calls, hand, trump, sameTeam)),
+        (seat, cards, size, trump) =>
+          (
+            (teamAt(seat) === options.candidateTeam
+              ? (options.candidatePolicy?.bury ?? options.candidateBurial)
+              : (options.opponentPolicy?.bury ?? options.opponentBurial)) ??
+            chooseBotBurial
+          )(cards, size, trump),
+        (call) => {
+          for (const id of call.cardIds) exposed.set(id, call.seat);
+          options.onChaodi?.(call);
+        },
+      );
+    // Roblox (D16): throws are won or lost on their largest piece.
+    let trick: TrickState = options.robloxRules
+      ? { ...state.trick!, largestPatternWins: true }
+      : state.trick!;
     let captured = 0;
     let penalties = 0;
     let trickNumber = 1;
@@ -237,7 +284,7 @@ export function playTrainingMatch(options: {
               hand,
               trick.plays[0]!.components!,
               trick.trump,
-              botPlayContext(trick, state.dealerSeat),
+              botPlayContext(trick, state.dealerSeat, knownVoids),
             );
       options.onPosition?.({
         trick,
@@ -299,6 +346,7 @@ export function playTrainingMatch(options: {
         trump: trick.trump,
         attackingTeam: state.attackingTeam,
         leaderSeat: trick.winnerSeat!,
+        ...(options.robloxRules ? { largestPatternWins: true } : {}),
       });
       trickNumber++;
     }
