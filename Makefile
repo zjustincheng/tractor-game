@@ -22,7 +22,7 @@ export BACKUP_SOURCE BACKUP_FILE HEALTH_URL
 	roblox-test roblox-build roblox-serve compose-config docker-build up deploy \
 	down stop restart status logs health db-up db-stop db-shell backup backup-check docker-backup
 
-.PHONY: compose-deploy k8s-lint k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup
+.PHONY: compose-deploy compose-health k8s-lint k8s-validate k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup k8s-data-backup
 
 help: ## List tasks; pass ARGS='...' to npm commands and SERVICE=backend to logs/stop/restart
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -90,42 +90,47 @@ roblox-serve: ## Start Rojo for Roblox Studio
 compose-config: ## Validate Compose without printing resolved secrets
 	$(COMPOSE) config --quiet
 
-docker-build: ## Build production images without changing running containers
+docker-build: ## Build application images locally without replacing containers
 	$(COMPOSE) build --pull=false
 
-up: compose-config ## Start existing images and wait for services
+up: compose-config ## Start existing local Compose images and wait for services
 	$(COMPOSE) up -d --no-build --wait --wait-timeout "$(WAIT_TIMEOUT)"
 
 deploy: ## Build, publish to the cluster registry, and deploy with Helmfile
 	$(MAKE) k8s-release
 
-compose-deploy: compose-config ## Build/start the local Docker Compose fallback (no public tunnel)
+compose-deploy: compose-config ## Build/start the local Docker Compose dev/test stack
 	$(COMPOSE) up -d --build --wait --wait-timeout "$(WAIT_TIMEOUT)"
 	$(COMPOSE) ps
 
 down: ## Remove the Compose containers and network; retain data volumes
 	$(COMPOSE) down
 
-stop: ## Stop the stack, or just SERVICE=backend
+stop: ## Stop local Compose, or just SERVICE=backend
 	$(COMPOSE) stop $(SERVICE)
 
-restart: ## Restart the stack, or just SERVICE=backend (does not rebuild)
+restart: ## Restart local Compose, or just SERVICE=backend (does not rebuild)
 	$(COMPOSE) restart $(SERVICE)
 
-status: ## Show Compose service status
+status: ## Show local Compose service status (production: k8s-status)
 	$(COMPOSE) ps
 
-logs: ## Follow recent logs; optionally select SERVICE=backend
+logs: ## Follow local Compose logs (production: k8s-logs)
 	$(COMPOSE) logs --follow --tail=100 $(SERVICE)
 
-health: ## Check the HTTP health endpoint; override HEALTH_URL for custom ports/hosts
+health: ## Check public production HTTPS health; accepts HEALTH_URL override
 	@curl --fail --silent --show-error --max-time 15 "$$HEALTH_URL"
 	@printf '\n'
 
-db-up: ## Start only the optional PostgreSQL service and wait for health
+compose-health: ## Check local Compose health on its published frontend port
+	@address=$$($(COMPOSE) port frontend 80) && \
+		curl --fail --silent --show-error --max-time 15 "http://$$address/api/health"
+	@printf '\n'
+
+db-up: ## Start optional local Compose PostgreSQL and wait for health
 	$(COMPOSE) --profile persistence up -d --wait --wait-timeout "$(WAIT_TIMEOUT)" postgres
 
-db-stop: ## Stop the optional PostgreSQL service, preserving its volume
+db-stop: ## Stop local Compose PostgreSQL, preserving its volume
 	$(COMPOSE) --profile persistence stop postgres
 
 db-shell: ## Open psql in the running Compose PostgreSQL container
@@ -139,7 +144,7 @@ backup-check: ## Check that BACKUP_FILE is a readable tar.gz archive
 	@test -n "$$BACKUP_FILE" || { echo 'Set BACKUP_FILE=/secure/path/name.tar.gz' >&2; exit 1; }
 	@sh scripts/validate-backup.sh "$$BACKUP_FILE"
 
-docker-backup: ## Archive /app/data from the running backend; requires BACKUP_FILE
+docker-backup: ## Archive local Compose backend data; requires BACKUP_FILE=...tar.gz
 	@test -n "$$BACKUP_FILE" || { echo 'Set BACKUP_FILE=/secure/path/name.tar.gz' >&2; exit 1; }
 	@case "$$BACKUP_FILE" in *.tar.gz) ;; *) echo 'BACKUP_FILE must end in .tar.gz' >&2; exit 1 ;; esac; \
 		umask 077; \
@@ -153,6 +158,9 @@ docker-backup: ## Archive /app/data from the running backend; requires BACKUP_FI
 k8s-lint: ## Lint the Helm chart with public defaults
 	helm lint $(K8S_CHART)
 
+k8s-validate: ## Validate chart renders and single-writer/database guards without cluster access
+	sh scripts/check-k8s.sh
+
 k8s-template: ## Render public chart manifests without decrypting database credentials
 	helm template tractor-game $(K8S_CHART) --namespace $(K8S_NAMESPACE) --set-string image.tag="$(IMAGE_TAG)"
 
@@ -165,8 +173,8 @@ k8s-push: ## Build/push images through the default cluster's local-registry
 k8s-deploy: ## Deploy the image tagged IMAGE_TAG to the default cluster using Helmfile
 	$(HELMFILE) sync
 
-k8s-release: ## Lint, publish, and deploy the current Git revision in sequence
-	$(MAKE) k8s-lint
+k8s-release: ## Validate, publish, and deploy the current Git revision in sequence
+	$(MAKE) k8s-validate
 	$(MAKE) k8s-push
 	$(MAKE) k8s-deploy
 
@@ -180,7 +188,7 @@ k8s-restart: ## Restart Tractor and wait for the Recreate rollout
 	$(KUBECTL) -n $(K8S_NAMESPACE) rollout restart deployment/tractor-game
 	$(KUBECTL) -n $(K8S_NAMESPACE) rollout status deployment/tractor-game --timeout=180s
 
-k8s-check: ## Check LAN ingress and public HTTPS health (expects PostgreSQL mode)
+k8s-check: ## Check LAN ingress and public HTTPS availability
 	@curl --fail --silent --show-error --max-time 20 -H 'Host: tractor.culater.cc' 'http://$(K8S_ADDR)/api/health'
 	@printf '\n'
 	@curl --fail --silent --show-error --max-time 20 'https://tractor.culater.cc/api/health'
@@ -193,4 +201,15 @@ k8s-backup: ## Dump the Tractor PostgreSQL database; requires BACKUP_FILE (custo
 		trap 'rm -f "$$backup_tmp"' EXIT; \
 		trap 'exit 1' HUP INT TERM; \
 		$(KUBECTL) -n database exec statefulset/postgres -- pg_dump -U postgres -Fc tractor_game > "$$backup_tmp" && \
+		mv -- "$$backup_tmp" "$$BACKUP_FILE"
+
+k8s-data-backup: ## Archive the running backend's solo-save PVC; requires BACKUP_FILE=...tar.gz
+	@test -n "$$BACKUP_FILE" || { echo 'Set BACKUP_FILE=/secure/path/tractor-data.tar.gz' >&2; exit 1; }
+	@case "$$BACKUP_FILE" in *.tar.gz) ;; *) echo 'BACKUP_FILE must end in .tar.gz' >&2; exit 1 ;; esac; \
+		umask 077; \
+		backup_tmp=$$(mktemp "$$BACKUP_FILE.tmp.XXXXXX") || exit 1; \
+		trap 'rm -f "$$backup_tmp"' EXIT; \
+		trap 'exit 1' HUP INT TERM; \
+		$(KUBECTL) -n $(K8S_NAMESPACE) exec deployment/tractor-game -c backend -- tar -czf - -C /app/data . > "$$backup_tmp" && \
+		tar -tzf "$$backup_tmp" > /dev/null && \
 		mv -- "$$backup_tmp" "$$BACKUP_FILE"

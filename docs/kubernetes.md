@@ -31,13 +31,15 @@ Requires Node.js 24/npm, Docker, GNU Make, kubectl, Helm, Helmfile, helm-secrets
 
 ```sh
 make check
-make k8s-lint
+make k8s-validate
 make deploy
 make k8s-status
 make k8s-check
 ```
 
-`make deploy` (also `make k8s-release` or `./infrastructure/deploy.sh`) runs lint, image publishing, and deployment in sequence. Commit application changes before a release: `IMAGE_TAG` defaults to the current 12-character Git revision. To redeploy an already published revision, use `make k8s-deploy IMAGE_TAG=<revision>`. Preserve that tag during rollbacks; redeploying a different Git checkout without matching images is not a source rollback.
+`make deploy` (also `make k8s-release` or `./infrastructure/deploy.sh`) runs chart validation, image publishing, and deployment in sequence. The publishing script requires a clean Git checkout: `IMAGE_TAG` defaults to the current 12-character Git revision. To redeploy an already published revision, use `make k8s-deploy IMAGE_TAG=<revision>`. Preserve that tag during rollbacks; redeploying a different Git checkout without matching images is not a source rollback.
+
+`make k8s-validate` checks Helm lint, PostgreSQL and SQLite renders, and rejection of multiple solo-file owners or unsupported database drivers. It uses only public chart defaults and requires neither a running cluster nor SOPS credentials. GitHub Actions installs the same Helm 3.22.1 version used for local verification and runs these checks. CI validates and builds images but does not decrypt production secrets, publish images, or deploy to the LAN cluster.
 
 `scripts/push-k8s-images.sh` forwards the cluster's `kube-system/service/local-registry` to `127.0.0.1:15000`, builds both images, and pushes them through that forward. Override `REGISTRY_PORT` if occupied. Kubernetes pulls the same repositories as `localhost:5000/tractor-game-backend:<tag>` and `localhost:5000/tractor-game-frontend:<tag>`, following the cluster's existing registry configuration. This avoids assuming that the registry is running on the build machine.
 
@@ -59,8 +61,11 @@ For a tar archive created with `tar -C /source .`, extract with `tar -xzf - --st
 
 ```sh
 make k8s-backup BACKUP_FILE=/secure/backups/tractor.dump
+make k8s-data-backup BACKUP_FILE=/secure/backups/tractor-data.tar.gz
 ```
 
-This exports the `tractor_game` database in PostgreSQL custom format. The cluster's existing PostgreSQL backup CronJob discovers all non-template databases, so this database is included in its next successful scheduled run. Check that job's result; configuring the application is not proof that a backup has completed. Solo PVC files need a separate protected archive while game mutations are quiesced. A database dump does not include solo snapshots.
+`k8s-backup` exports the `tractor_game` database in PostgreSQL custom format. `k8s-data-backup` streams `/app/data` from the running backend to a private temporary archive, validates tar readability, and then publishes it to the requested filename. Quiesce game mutations for a consistent file snapshot; live SQLite WAL files require quiescing room writes or a separate SQLite online backup. `make backup-check` validates the tar.gz archive, not the PostgreSQL custom-format dump. The two backups cover separate stores.
+
+The cluster's existing PostgreSQL backup CronJob discovers all non-template databases, so this database is included in its next successful scheduled run. Check that job's result; configuring the application is not proof that a backup has completed. There is no application-managed scheduled backup of the solo PVC yet. A database dump does not include solo snapshots, and neither readability check replaces a restore drill.
 
 For an application rollback, select a previously published `IMAGE_TAG` and run Helmfile with that tag. Do not roll out multiple backend replicas against the same solo PVC. If moving service back to Compose, quiesce the cluster writer and copy current solo files back first; multiplayer rooms still need access to the configured PostgreSQL database. After the old tunnel has been deleted, a Compose rollback also requires a new tunnel or another route through the shared cluster tunnel. The `docker-compose-final` Git tag preserves the pre-migration deployment configuration, not a live tunnel or a current copy of game data.

@@ -6,7 +6,7 @@ A partnership card game for 4, 6, 8, or 10 players, built around the supplied ve
 
 You can play a complete solo match against bots with 4, 6, 8, or 10 seats: declare trump, exchange the kitty, play tricks, settle each round, and advance through the J checkpoint to A. The backend validates every play. A sample-hand explorer and guided trick drills are also available.
 
-Bots use deterministic strategies with their own hands and public trick information: choose supported declarations, conserve strength behind winning partners, feed points when last to play, choose cheap winning responses against opponents, adjust leads based on attacker/defender role and threshold pressure, and make attacker gambles only after server-side validation. They lead homogeneous structures and follow the existing structure/gamble rules; humans may attempt gambles. Solo matches reveal one card every 400 milliseconds (about ten seconds per deal). You can call trump as soon as the required cards arrive, with at least eight more seconds to call after the deal finishes. Private human rooms support full rounds, reconnect, and dealer/level progression. Hosted deployment remains in [ROADMAP.md](ROADMAP.md).
+Bots use deterministic strategies with their own hands and public trick information: choose supported declarations, conserve strength behind winning partners, feed points when last to play, choose cheap winning responses against opponents, adjust leads based on attacker/defender role and threshold pressure, and make attacker gambles only after server-side validation. They lead homogeneous structures and follow the existing structure/gamble rules; humans may attempt gambles. Solo matches reveal one card every 400 milliseconds (about ten seconds per deal). You can call trump as soon as the required cards arrive, with at least eight more seconds to call after the deal finishes. Private human rooms support full rounds, reconnect, and dealer/level progression. Hosted deployment uses the [default Kubernetes cluster](docs/kubernetes.md); remaining work is tracked in [ROADMAP.md](ROADMAP.md).
 
 Bots also count cards that have appeared in completed tricks. They use category freshness as a small lead preference, while the **Public cards tracked** panel shows those same public counts for clubs, diamonds, hearts, spades, and jokers.
 
@@ -79,7 +79,9 @@ make health                          # public HTTPS health endpoint
 
 `make deploy` and `./infrastructure/deploy.sh` publish both images to the default cluster's local-registry and deploy using Helmfile. `IMAGE_TAG` defaults to the current Git revision; use `make k8s-deploy IMAGE_TAG=<published-revision>` to deploy a specific existing image. Helmfile decrypts SOPS credentials, waits for startup, and uses atomic upgrades. `make k8s-diff`, `make k8s-template`, and `make k8s-check` provide deployment inspection and health checks. See [docs/kubernetes.md](docs/kubernetes.md) for prerequisites and storage constraints.
 
-For local Compose, `make compose-deploy` builds/starts the fallback, `make up` starts existing images, and `make docker-build` only builds. `make stop`, `make restart`, and `make down` control that local stack; `down` retains data volumes. `SERVICE` selects a service for logs, stop, or restart. `WAIT_TIMEOUT=180` overrides the local Compose startup wait. Use `make health HEALTH_URL=http://127.0.0.1:8084/api/health` to check the local stack. Local Compose reads `.env` and does not run a Cloudflare Tunnel.
+For local Compose, `make compose-deploy` builds/starts the fallback, `make up` starts existing images, and `make docker-build` only builds. `make status`, `make logs`, `make stop`, `make restart`, and `make down` control that local stack; `down` retains data volumes. `SERVICE` selects a service for logs, stop, or restart. `WAIT_TIMEOUT=180` overrides the local Compose startup wait. `make compose-health` discovers the published local frontend port; `make health` checks public production HTTPS. Local Compose reads `.env` and does not run a Cloudflare Tunnel.
+
+`make k8s-validate` checks chart lint, PostgreSQL/SQLite rendering, and single-writer/database guards without cluster credentials; CI runs this alongside local Compose validation and image builds. Production image publishing requires a clean Git checkout so the revision tag matches the source.
 
 `make db-up` starts only the optional PostgreSQL service. Set `DATABASE_URL` separately to select it for multiplayer rooms; database startup alone does not switch the backend's persistence mode. `make db-shell` opens psql, and `make db-stop` stops the database while retaining its volume. Run `TEST_DATABASE_URL=... make test-postgres` against a test database; the suite creates temporary schemas.
 
@@ -89,9 +91,13 @@ Backup tasks require an explicit destination outside the repository:
 make backup BACKUP_SOURCE=backend/data/matches BACKUP_FILE=/secure/backups/local.tar.gz
 make docker-backup BACKUP_FILE=/secure/backups/container.tar.gz
 make backup-check BACKUP_FILE=/secure/backups/container.tar.gz
+make k8s-backup BACKUP_FILE=/secure/backups/tractor.dump
+make k8s-data-backup BACKUP_FILE=/secure/backups/tractor-data.tar.gz
 ```
 
 `backup` defaults to `backend/data/matches`, matching `npm run dev`. `docker-backup` archives `/app/data` from the running backend and publishes the archive only after it passes a tar readability check. Both contain private game state; keep the output protected. These are file archives, not PostgreSQL dumps or transaction-consistent backups during concurrent writes. Quiesce game mutations for a consistent file snapshot. `backup-check` verifies archive readability, not application-level recovery. Roblox tasks are `roblox-test` (Lua), `roblox-build` (the Node.js XML builder), and `roblox-serve` (Rojo).
+
+For Kubernetes, `k8s-backup` creates a custom-format PostgreSQL dump, while `k8s-data-backup` exports the running backend's PVC files. They cover separate data stores. Use `backup-check` only for tar.gz file archives; use PostgreSQL tools for database dumps. For a consistent PVC snapshot, quiesce game mutations first; when using SQLite, quiesce all room writes as well, since archiving a live WAL database is not an online SQLite backup.
 
 ### Git hooks
 
@@ -162,7 +168,7 @@ Practice rounds are intentionally in-memory and expire when the backend restarts
 
 Production deployment uses the chart in `charts/tractor-game` and `helmfile.yaml.gotmpl`, with shared PostgreSQL, cloudflared, external-dns, Traefik, and local-registry from the default cluster. The public hostname remains **https://tractor.culater.cc**. Credentials are stored in `secrets.enc.yaml` using SOPS. See [docs/kubernetes.md](docs/kubernetes.md).
 
-For local container development, copy `.env.example` to `.env` and run `make compose-deploy` or `docker compose up --build -d`. The frontend listens on `http://127.0.0.1:8084` (override `PORT` in `.env`). `docker compose down` stops that local stack while retaining its volumes. It does not expose a public tunnel. The optional PostgreSQL service requires the `persistence` profile and an explicit `DATABASE_URL`.
+For local container development/testing, copy `.env.example` to `.env` and run `make compose-deploy` or `docker compose up --build -d`. The frontend binds only to loopback at `http://127.0.0.1:8084` (override `PORT` in `.env`). `docker compose down` stops that local stack while retaining its volumes. The stack contains the backend, frontend, and optional PostgreSQL service; it has no tunnel service or tunnel-token configuration. PostgreSQL requires the `persistence` profile and an explicit `DATABASE_URL`.
 
 ## Shared multiplayer storage
 
@@ -202,7 +208,7 @@ npm run backup:data -- backend/data/matches /secure/backups/tractor-20260916.tar
 npm run validate:backup -- /secure/backups/tractor-20260916.tar.gz
 ```
 
-The example source is the default for `npm run dev`; use your configured `BOT_MATCH_DIR` if different. For the container's `/app/data`, use `make docker-backup BACKUP_FILE=/secure/backups/tractor-container.tar.gz`. The backup script archives the selected directory without deleting or modifying its source. Keep backups in a protected location because snapshots contain private hands and session tokens. PostgreSQL deployments should use database-native backups and point-in-time recovery; these file backup tasks do not dump PostgreSQL. Quiesce mutations for consistent file snapshots; archive readability alone does not verify restore behavior.
+The example source is the default for `npm run dev`; use your configured `BOT_MATCH_DIR` if different. Use `make docker-backup` for local Compose files or `make k8s-data-backup` for the production solo PVC, with an explicit `BACKUP_FILE=/secure/backups/tractor-data.tar.gz`. The backup script archives the selected directory without deleting or modifying its source; new archives use private permissions and are published only after a readability check. Keep backups in a protected location because snapshots contain private hands and session tokens. PostgreSQL deployments should use database-native backups and point-in-time recovery; these file backup tasks do not dump PostgreSQL. Quiesce mutations for consistent file snapshots; archive readability alone does not verify restore behavior.
 
 Run the real database tests against a local test database:
 

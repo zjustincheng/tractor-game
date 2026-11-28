@@ -2,6 +2,10 @@
 set -eu
 
 root_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+if ! git -C "$root_dir" diff --quiet HEAD -- || [ -n "$(git -C "$root_dir" ls-files --others --exclude-standard)" ]; then
+  echo 'Commit source changes before publishing production images so Git revision tags identify the built source.' >&2
+  exit 1
+fi
 image_tag=${IMAGE_TAG:-$(git -C "$root_dir" rev-parse --short=12 HEAD)}
 registry_port=${REGISTRY_PORT:-15000}
 case "$image_tag" in

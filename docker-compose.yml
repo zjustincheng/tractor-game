@@ -1,4 +1,4 @@
-# Docker Compose entrypoint for Tractor
-# Includes the infrastructure service definitions
+# Local development/test stack for Tractor.
+# Production deployment is managed by helmfile.yaml.gotmpl.
 include:
   - infrastructure/compose.yaml

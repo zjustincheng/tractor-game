@@ -1,3 +1,4 @@
+# Local development/test services. Production runs in Kubernetes via Helmfile.
 name: tractor-game
 services:
   backend:
@@ -26,7 +27,7 @@ services:
     build:
       context: ..
       dockerfile: infrastructure/frontend.Dockerfile
-    ports: ['${PORT:-8084}:80']
+    ports: ['127.0.0.1:${PORT:-8084}:80']
     depends_on:
       backend:
         condition: service_healthy

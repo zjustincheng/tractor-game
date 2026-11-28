@@ -35,10 +35,12 @@ The repository includes playable solo bot matches, a React practice table, a Fas
 - [x] Deterministic opponent category odds from public counts, own hand, and remaining slots.
 - [x] Room dealing progress uses server-issued start timestamps and fixed rotation duration.
 - [x] Browser coverage for creating a room and rendering the private lobby on desktop and mobile.
-- [x] Repeatable single-instance deployment entrypoint with Compose validation, build, startup, and status output.
+- [x] Local dev/test Compose entrypoint with validation, build, startup, loopback-only ports, and status output.
 - [x] Single-owner room-volume lock prevents concurrent backend writers from corrupting snapshots.
 - [x] Transactional PostgreSQL room coordination across backend instances with atomic snapshot/event commits.
-- [ ] Hosted production deployment, operational backup/restore, and multi-instance solo-session routing.
+- [x] Helm/Helmfile deployment to the default K3s cluster with shared PostgreSQL, local-registry, Traefik, cloudflared, and external-dns; existing solo saves preserved on a single-writer PVC.
+- [x] Configurable PostgreSQL/SQLite room repository, with transactional rollback, concurrent revision, privacy, and recovery coverage.
+- [ ] Complete operational disaster-restore drills and multi-instance solo-session routing; one-replica Recreate updates remain required for solo snapshots.
 - [x] PostgreSQL room adapter selected through `DATABASE_URL`, with row locking before command validation, collision-safe creation, rollback, and restart tests.
 - [x] Four-player browser round, refresh recovery, settlement, and next-round dealer controls on desktop and mobile.
 - [x] Request IDs and bounded deduplication for accepted room game commands, including retry coverage across PostgreSQL-backed instances.
@@ -49,7 +51,7 @@ The repository includes playable solo bot matches, a React practice table, a Fas
 - [x] Health/config observability for multiplayer persistence mode.
 - [x] File-backed multiplayer room snapshots with atomic writes and restart recovery.
 - [x] Container health checks and shared match-data volume configuration for single-instance deployment.
-- [x] CI production container build verification and single-instance deployment documentation.
+- [x] CI application image builds and offline Helm validation, with production deployment and local dev/test documentation.
 
 See [README.md](README.md) for commands and [docs/testing.md](docs/testing.md) for the exact coverage boundary. These checks represent foundation progress, not completion of the full game.
 

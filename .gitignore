@@ -8,6 +8,7 @@ test-results/
 !.env.example
 .DS_Store
 *.log
+backup-*.tar.gz
 secrets.yaml
 secrets.enc.yaml.dec
 data/
