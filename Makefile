@@ -22,7 +22,7 @@ export BACKUP_SOURCE BACKUP_FILE HEALTH_URL
 	roblox-test roblox-build roblox-serve compose-config docker-build up deploy \
 	down stop restart status logs health db-up db-stop db-shell backup backup-check docker-backup
 
-.PHONY: compose-deploy compose-health k8s-lint k8s-validate k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup k8s-data-backup k8s-backup-now
+.PHONY: compose-deploy compose-health k8s-lint k8s-validate k8s-template k8s-diff k8s-push k8s-deploy k8s-release k8s-status k8s-logs k8s-restart k8s-check k8s-backup k8s-data-backup k8s-backup-now k8s-migration-cleanup
 
 help: ## List tasks; pass ARGS='...' to npm commands and SERVICE=backend to logs/stop/restart
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -218,3 +218,6 @@ k8s-backup-now: ## Run the scheduled encrypted/off-cluster solo backup immediate
 	@job="tractor-game-solo-manual-$$(date -u +%Y%m%d%H%M%S)"; \
 		$(KUBECTL) -n $(K8S_NAMESPACE) create job --from=cronjob/tractor-game-solo-backup "$$job" && \
 		$(KUBECTL) -n $(K8S_NAMESPACE) wait --for=condition=Complete "job/$$job" --timeout=900s
+
+k8s-migration-cleanup: ## Dry-run retired Compose data cleanup; pass ARGS=--apply after 2026-12-29 UTC
+	python3 scripts/prune-migration-data.py $(ARGS)
