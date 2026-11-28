@@ -116,18 +116,39 @@ describe.skipIf(!databaseUrl)(
           revision: 1,
         },
       };
-      const raced = await Promise.all([
-        first.inject(command),
-        second.inject(command),
-      ]);
+      const commands = [
+        command,
+        {
+          ...command,
+          payload: { ...command.payload, requestId: randomUUID() },
+        },
+      ];
+      const raced = await Promise.all(
+        commands.map((input, i) => (i === 0 ? first : second).inject(input)),
+      );
       expect(raced.map((response) => response.statusCode).sort()).toEqual([
         200, 409,
       ]);
-      const accepted = raced
-        .find((response) => response.statusCode === 200)!
-        .json();
-      expect((await first.inject(command)).statusCode).toBe(200);
+      const acceptedIndex = raced.findIndex(
+        (response) => response.statusCode === 200,
+      );
+      const accepted = raced[acceptedIndex]!.json();
+      const acceptedCommand = commands[acceptedIndex]!;
+      const rejected = raced.find((response) => response.statusCode === 409)!;
+      expect(rejected.json().code).toBe('STALE_REVISION');
       const snapshot = await store.read(code);
+      expect(snapshot!.processedCommands).toEqual([
+        { requestId: acceptedCommand.payload.requestId, revision: 2 },
+      ]);
+      const retries = await Promise.all([
+        first.inject(acceptedCommand),
+        second.inject(acceptedCommand),
+      ]);
+      for (const response of retries) {
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual(accepted);
+      }
+      expect(await store.read(code)).toEqual(snapshot);
       const rows = await store.pool.query(
         'select revision, payload from tractor_room_events where code = $1 order by revision',
         [code],
@@ -162,19 +183,17 @@ describe.skipIf(!databaseUrl)(
         `alter table tractor_room_events add constraint reject_game_event check (not (payload ? 'action')) not valid`,
       );
       now += 9000;
-      const failed = await second.inject({
+      const nextCommand = {
         ...command,
-        payload: { ...command.payload, revision: 2 },
-      });
+        payload: { ...command.payload, requestId: randomUUID(), revision: 2 },
+      };
+      const failed = await second.inject(nextCommand);
       expect(failed.statusCode).toBe(500);
       expect(await store.read(code)).toEqual(snapshot);
       await store.pool.query(
         'alter table tractor_room_events drop constraint reject_game_event',
       );
-      const retry = await first.inject({
-        ...command,
-        payload: { ...command.payload, revision: 2 },
-      });
+      const retry = await first.inject(nextCommand);
       expect(retry.statusCode).toBe(200);
       expect(retry.json().phase).toBe('kitty');
       const kittyViews = await Promise.all(

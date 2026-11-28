@@ -47,6 +47,12 @@ Run `npm run check` and `npm run test:e2e`. Browser tests require Chromium or an
 - Backend production container build and PostgreSQL startup/room-save smoke check.
 - CI now provisions PostgreSQL and runs the database suite; remote CI execution has not been observed in this session.
 
+## PostgreSQL command retry regression
+
+The PostgreSQL integration suite uses distinct request IDs for concurrent commands at the same match revision and expects one success and one `STALE_REVISION` response. Concurrent retries of the accepted request ID through independent backend instances must both succeed with the same game projection, leave the snapshot unchanged, and add no events. The event-insertion rollback check uses a fresh request ID and retries that same ID after removing the database constraint, verifying that a failed transaction does not mark the command as processed.
+
+Verification: reproduced the CI failure against PostgreSQL 18, then passed both PostgreSQL integration tests with the corrected command identities. This coverage exercises API transactions across separate connection pools; it does not simulate a network failure after commit.
+
 ## Earlier foundation validation results
 
 - 177 rules/API tests passed, including four complete matches, private room creation/join/ready flow, private ready-room game projection, room restart recovery, revisioned room events, cross-room isolation, known-void lead avoidance, validated attacker gambles, suit/rank freshness leads, supported declaration tie-breaking, tactical follows, failed-gamble feedback, snapshot restart recovery, failed writes, corrupt files, and expiry.
